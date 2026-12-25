@@ -14,7 +14,7 @@
     "build": "node scripts/build.mjs",
     "browser": "npm run build && node scripts/browser.ts",
     "check": "tsc -p .",
-    "test": "npm run build && node --test --test-timeout=60000 test/*.test.ts",
+    "test": "npm run build && node scripts/prepare.mjs && node --test --test-timeout=60000 test/*.test.ts",
     "package": "npm run build && node scripts/prepare.mjs && electron-builder --mac --publish never"
   },
   "dependencies": {

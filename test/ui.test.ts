@@ -279,7 +279,7 @@ test('all three panels at once: stacked, side by side when there is room, withou
   assert.ok(Math.abs((await box('Terminal')).height - before.height - 60) < 3);
 
   await page.setViewportSize({ width: 1728, height: 1050 });
-  await page.waitForTimeout(100);
+  await page.locator('.panel.beside[data-panel=preview]').waitFor();
   assert.ok((await box('Preview')).x > (await box('Changes')).x);
   await shot('12-all-wide');
   await page.frameLocator('iframe').getByRole('button', { name: 'Saved' }).waitFor(); // Still the same page.
