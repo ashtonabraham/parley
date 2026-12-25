@@ -1,0 +1,86 @@
+import path from 'node:path';
+import type { AskItem, Item } from '../shared/types.ts';
+
+type Input = Record<string, unknown>;
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** Path as the person thinks of it: relative to the project when inside it. */
+export function shortPath(p: string, cwd: string): string {
+  if (!p) return '';
+  const rel = path.relative(cwd, p);
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p;
+}
+
+/** Turn a raw tool call into words. `asking` gives the request form. */
+export function describeTool(tool: string, input: Input, cwd: string, asking = false): { label: string; detail: string } {
+  const file = shortPath(str(input.file_path) || str(input.notebook_path) || str(input.path), cwd);
+  const say = (done: string, ask: string) => (asking ? ask : done);
+  switch (tool) {
+    case 'Bash': return { label: say(str(input.description) || 'Ran a command', 'Run this command?'), detail: str(input.command) };
+    case 'Read': return { label: say('Read', 'Read this file?'), detail: file };
+    case 'Write': return { label: say('Wrote', 'Write this file?'), detail: file };
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit': return { label: say('Edited', 'Make this edit?'), detail: file };
+    case 'Glob':
+    case 'Grep': return { label: say('Searched for', 'Search for this?'), detail: str(input.pattern) };
+    case 'WebFetch': return { label: say('Opened', 'Open this page?'), detail: str(input.url) };
+    case 'WebSearch': return { label: say('Searched the web for', 'Search the web?'), detail: str(input.query) };
+    case 'Task':
+    case 'Agent': return { label: say('Handed off', 'Hand this off to a helper?'), detail: str(input.description) };
+    case 'TodoWrite': return { label: 'Updated its to-do list', detail: '' };
+    case 'Skill': return { label: say('Used a skill', 'Use this skill?'), detail: str(input.skill) };
+    default: {
+      // MCP tools arrive as mcp__server__tool_name.
+      const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
+      const name = mcp ? `${mcp[2]!.replace(/_/g, ' ')} (${mcp[1]!.replace(/_/g, ' ')})` : tool;
+      return { label: say(`Used ${name}`, `Use ${name}?`), detail: asking ? compact(input) : '' };
+    }
+  }
+}
+
+function compact(input: Input): string {
+  const s = JSON.stringify(input, null, 2);
+  return s === '{}' ? '' : s.slice(0, 2000);
+}
+
+export function describeEdit(tool: string, input: Input): AskItem['edit'] {
+  if (tool === 'Edit') return { before: str(input.old_string), after: str(input.new_string) };
+  if (tool === 'Write') return { before: '', after: str(input.content) };
+  if (tool === 'MultiEdit' && Array.isArray(input.edits)) {
+    const edits = input.edits as Input[];
+    return { before: edits.map((e) => str(e.old_string)).join('\n…\n'), after: edits.map((e) => str(e.new_string)).join('\n…\n') };
+  }
+  return undefined;
+}
+
+interface Suggestion { type?: string; mode?: string; rules?: { toolName?: string; ruleContent?: string }[] }
+
+/** Say exactly what "always" would grant, using Claude Code's own suggestion. */
+export function describeAlways(suggestions: unknown): string | undefined {
+  if (!Array.isArray(suggestions)) return undefined;
+  for (const s of suggestions as Suggestion[]) {
+    if (s.type === 'setMode' && s.mode === 'acceptEdits') return 'Allow all edits';
+    if (s.type === 'addRules' && s.rules?.length) {
+      const names = s.rules.map((r) => r.ruleContent || r.toolName).filter(Boolean);
+      if (names.length) return `Always allow ${names.join(', ')}`;
+    }
+    if (s.type === 'addDirectories') return 'Allow this folder';
+  }
+  return undefined;
+}
+
+/** Enough of a conversation to name it by: how it began and where it has got to. */
+export function digest(items: Item[]): string {
+  const said = items.flatMap((i) => (i.kind === 'user' && i.text ? [`User: ${clip(i.text)}`] : i.kind === 'agent' && i.text ? [`Assistant: ${clip(i.text)}`] : []));
+  return (said.length > 12 ? [...said.slice(0, 3), '…', ...said.slice(-9)] : said).join('\n');
+}
+const clip = (s: string): string => (s.length > 500 ? `${s.slice(0, 500)}…` : s);
+
+/** First line of a message, cut to a readable title. */
+export function titleFrom(text: string): string {
+  const line = text.replace(/[`*_#>]/g, '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+  if (line.length <= 48) return line;
+  const cut = line.slice(0, 48);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), 24)).trimEnd()}…`;
+}

@@ -1,0 +1,168 @@
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import type { Effort, Trust } from '../shared/types.ts';
+
+const PATHS = {
+  newProject: 'M9.4 6H8.6L6.9 4H3.7A1.7 1.7 0 0 0 2 5.7v9.1a1.7 1.7 0 0 0 1.7 1.7h11a1.7 1.7 0 0 0 1.7-1.7v-3M14.5 9.9a4.4 4.4 0 1 0 0-8.8 4.4 4.4 0 0 0 0 8.8ZM14.5 3.5v4M12.5 5.5h4',
+  more: 'M5 10h.01M10 10h.01M15 10h.01',
+  all: 'M3 5a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 17 5v10a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15ZM10 3.5v13M3 10h7',
+  search: 'M9 15A6 6 0 1 0 9 3a6 6 0 0 0 0 12ZM13.5 13.5 17 17',
+  plus: 'M10 4v12M4 10h12',
+  up: 'M10 16V4.5M5 9.5l5-5 5 5',
+  stop: 'M6.5 6.5h7v7h-7Z',
+  chevron: 'M7.5 5l5 5-5 5',
+  down: 'M6 8l4 4 4-4',
+  close: 'M5.5 5.5l9 9M14.5 5.5l-9 9',
+  check: 'M4.5 10.5l3.5 3.5 7.5-8',
+  changes: 'M10 3.5v7M6.5 7h7M6.5 15.5h7',
+  terminal: 'M4 5.5l4.5 4.5L4 14.5M10.5 15H16',
+  preview: 'M3 5.5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 7.5h14',
+  reload: 'M15.5 10a5.5 5.5 0 1 1-1.7-4M14.5 3v3.5H11',
+  camera: 'M3 7a1.5 1.5 0 0 1 1.5-1.5H6.5L8 3.5h4l1.5 2h2A1.5 1.5 0 0 1 17 7v7.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5ZM10 13.2a2.7 2.7 0 1 0 0-5.4 2.7 2.7 0 0 0 0 5.4Z',
+  phone: 'M7 2.5h6a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 16V4A1.5 1.5 0 0 1 7 2.5ZM9 15h2',
+  file: 'M5 3.5A1.5 1.5 0 0 1 6.5 2H11l4 4v10.5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 16.5ZM11 2v4h4',
+  folder: 'M3 6a1.5 1.5 0 0 1 1.5-1.5H8l1.5 2h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5Z',
+  external: 'M8 4.5H5.5a1.5 1.5 0 0 0-1.5 1.5v8.5A1.5 1.5 0 0 0 5.5 16H14a1.5 1.5 0 0 0 1.5-1.5V12M11.5 4H16v4.5M16 4l-7 7',
+} as const;
+
+export function Icon({ name, size = 16 }: { name: keyof typeof PATHS; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={name === 'more' ? 2.4 : 1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={PATHS[name]} fill={name === 'stop' ? 'currentColor' : 'none'} />
+    </svg>
+  );
+}
+
+export const TRUST: Record<Trust, { name: string; about: string }> = {
+  ask: { name: 'Ask first', about: 'Checks with you before changing files or running commands' },
+  edits: { name: 'Edit freely', about: 'Changes files without asking. Still checks before most commands' },
+  plan: { name: 'Plan only', about: 'Reads and plans. Changes nothing until you approve' },
+};
+
+export const EFFORT: Record<Effort, { name: string; about: string }> = {
+  default: { name: 'Default', about: 'Lets Claude Code decide' },
+  low: { name: 'Low', about: 'Quickest. Good for small, clear changes' },
+  medium: { name: 'Medium', about: 'Balanced' },
+  high: { name: 'High', about: 'Thinks longer. Good for tricky bugs' },
+  xhigh: { name: 'Extra high', about: 'For large or subtle work' },
+  max: { name: 'Max', about: 'Slowest and most thorough. Uses the most of your limit' },
+};
+
+export interface MenuOption { value: string; label: string; about?: string; lead?: ReactNode; danger?: boolean }
+
+export function Menu({ label, options, value, onPick, children, className = '', align = 'start', up = false }: {
+  label: string; options: MenuOption[]; value?: string; onPick: (value: string) => void; children: ReactNode;
+  className?: string; align?: 'start' | 'end'; up?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const items = () => [...root.current!.querySelectorAll<HTMLElement>('[role^=menuitem]')];
+    (items().find((i) => i.getAttribute('aria-checked') === 'true') ?? items()[0])?.focus();
+    const away = (e: globalThis.MouseEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener('mousedown', away);
+    return () => window.removeEventListener('mousedown', away);
+  }, [open]);
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!open) return;
+    const items = [...root.current!.querySelectorAll<HTMLElement>('[role^=menuitem]')];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === 'Escape') { setOpen(false); trigger.current?.focus(); }
+    else if (e.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
+    else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length]?.focus();
+    else if (e.key === 'Tab') { setOpen(false); return; }
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  return (
+    <div className="menu-root" ref={root} onKeyDown={onKeyDown}>
+      <button type="button" ref={trigger} className={className} aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen(!open)}>{children}</button>
+      {open && (
+        <div className={`menu ${align} ${up ? 'up' : ''}`} role="menu" aria-label={label}>
+          {options.map((o) => (
+            <button key={o.value} type="button" role={value === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={value === undefined ? undefined : o.value === value}
+              className={o.danger ? 'danger' : ''} onClick={() => { setOpen(false); onPick(o.value); }}>
+              {o.lead}
+              <span><b>{o.label}</b>{o.about && <small>{o.about}</small>}</span>
+              {o.value === value && <Icon name="check" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Edit a name in place: Return or clicking away saves, Escape cancels. */
+export function RenameField({ title, onDone }: { title: string; onDone: (title: string | null) => void }) {
+  const cancelled = useRef(false);
+  return (
+    <input className="rename" autoFocus defaultValue={title} aria-label="Name" onFocus={(e) => e.currentTarget.select()} onClick={(e) => e.stopPropagation()}
+      onBlur={(e) => { const next = e.currentTarget.value.trim(); onDone(cancelled.current || !next || next === title ? null : next); }}
+      onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') cancelled.current = true; if (e.key === 'Escape' || e.key === 'Enter') e.currentTarget.blur(); }} />
+  );
+}
+
+/** A menu at the pointer: right-click, two-finger click, or a ⋯ button. */
+export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: number; y: number }; label: string; options: MenuOption[]; onPick: (value: string) => void; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState(at);
+  useLayoutEffect(() => {
+    const r = box.current!.getBoundingClientRect();
+    setPos({ x: Math.min(at.x, window.innerWidth - r.width - 8), y: Math.min(at.y, window.innerHeight - r.height - 8) });
+    box.current!.querySelector('button')?.focus();
+  }, [at]);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) onClose(); };
+    window.addEventListener('mousedown', away);
+    window.addEventListener('blur', onClose);
+    window.addEventListener('wheel', away, { passive: true });
+    return () => { window.removeEventListener('mousedown', away); window.removeEventListener('blur', onClose); window.removeEventListener('wheel', away); if (box.current?.contains(document.activeElement)) before?.focus(); };
+  }, []);
+  const onKeyDown = (e: KeyboardEvent) => {
+    const items = [...box.current!.querySelectorAll('button')];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'Escape' || e.key === 'Tab') onClose();
+    else if (e.key === 'ArrowDown') items[(i + 1) % items.length]!.focus();
+    else if (e.key === 'ArrowUp') items[(i - 1 + items.length) % items.length]!.focus();
+    else return;
+    e.preventDefault();
+  };
+  return createPortal(
+    <div ref={box} className="menu context" role="menu" aria-label={label} style={{ left: pos.x, top: pos.y }} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+      {options.map((o) => <button key={o.value} type="button" role="menuitem" className={o.danger ? 'danger' : ''} onClick={() => { onClose(); onPick(o.value); }}><span><b>{o.label}</b></span></button>)}
+    </div>, document.body);
+}
+
+export const projectName = (cwd: string): string => cwd.split('/').filter(Boolean).at(-1) ?? cwd;
+
+const HUES = [212, 262, 330, 12, 36, 150, 186];
+export function Avatar({ cwd, size = 40 }: { cwd: string; size?: number }) {
+  const name = projectName(cwd);
+  let hash = 0;
+  for (const c of cwd) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
+  const words = name.split(/[^a-zA-Z0-9]+/).filter(Boolean);
+  const initials = ((words[0]?.[0] ?? '?') + (words[1]?.[0] ?? '')).toUpperCase();
+  return <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.4, ['--hue' as string]: HUES[hash % HUES.length] }} aria-hidden="true">{initials}</span>;
+}
+
+const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+const clock = (d: Date) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+function dayName(d: Date): string {
+  const now = new Date();
+  if (sameDay(d, now)) return 'Today';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return 'Yesterday';
+  if (now.getTime() - d.getTime() < 6 * 864e5) return d.toLocaleDateString([], { weekday: 'long' });
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+}
+export function listTime(at: number): string { const d = new Date(at); return sameDay(d, new Date()) ? clock(d) : dayName(d); }
+export function threadTime(at: number): { day: string; time: string } { const d = new Date(at); return { day: dayName(d), time: clock(d) }; }

@@ -1,0 +1,255 @@
+// End to end: Parley's engine ↔ the real Claude Code CLI ↔ a scripted API.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { ParleyEngine } from '../src/core/engine.ts';
+import type { Item, Status } from '../src/shared/types.ts';
+import { claudePath, mockEnv, tempDir } from './support/claude-env.ts';
+import { startMock } from './support/mock-anthropic.mjs';
+
+const skip = claudePath ? false : 'Claude Code is not installed';
+let mock: Awaited<ReturnType<typeof startMock>>;
+let engine: ParleyEngine;
+let env: NodeJS.ProcessEnv;
+const dir = tempDir('data');
+let n = 0;
+const tool = (name: string, input: object) => [{ type: 'tool_use', id: `toolu_${++n}`, name, input }];
+
+before(async () => {
+  mock = await startMock((_body: unknown, text: string, results: { content: unknown }[]) => {
+    if (results.length) return [{ type: 'text', text: `Got: ${JSON.stringify(results[0]!.content).slice(0, 200)}` }];
+    const write = /write (\S+)/.exec(text);
+    if (write) return [{ type: 'text', text: 'Writing it now.' }, ...tool('Write', { file_path: write[1], content: 'made by the agent\n' })];
+    if (text.includes('run a command')) return tool('Bash', { command: 'touch ran.txt', description: 'Make a file' });
+    if (text.includes('which database')) return tool('AskUserQuestion', { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false, options: [{ label: 'SQLite', description: 'One file' }, { label: 'Postgres', description: 'A server' }] }] });
+    if (text.includes('talk for ages')) return [{ type: 'text', text: 'blah '.repeat(4000) }];
+    return [{ type: 'text', text: `You said **${text.split('\n').at(-1)}**` }];
+  }, { delay: 1, title: (text: string) => (/walrus/.test(text) ? 'Walrus facts' : /hello there/.test(text) ? 'Friendly greeting' : 'A named conversation') });
+  env = mockEnv(mock.url);
+  engine = make();
+  await engine.load();
+});
+after(async () => { await engine.close(); mock.close(); });
+
+const make = () => new ParleyEngine({ dir, env, trash: async () => {}, command: claudePath!, spawnPty: () => { throw new Error('unused'); } });
+
+function until(id: string, status: Status, of = engine): Promise<void> {
+  return new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(new Error(`Never became ${status}`)), 20_000);
+    let started = false; // A conversation is idle before its turn as well as after.
+    const off = of.onEvent((e) => {
+      if (e.type !== 'conversation' || e.conversation.id !== id) return;
+      if (e.conversation.status !== 'idle') started = true;
+      if (started && e.conversation.status === status) { clearTimeout(timer); off(); ok(); }
+    });
+  });
+}
+async function say(id: string, text: string, status: Status = 'idle', of = engine): Promise<Item[]> {
+  const done = until(id, status, of);
+  await of.send(id, text, []);
+  await done;
+  return of.items(id);
+}
+const last = <K extends Item['kind']>(items: Item[], kind: K) => items.findLast((i): i is Extract<Item, { kind: K }> => i.kind === kind)!;
+
+test('a message gets a streamed reply, and the streamed text matches the final text', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  const streamed = new Map<string, string>();
+  const off = engine.onEvent((e) => {
+    if (e.type === 'item' && e.item.kind === 'agent' && e.item.streaming) streamed.set(e.item.id, e.item.text);
+    if (e.type === 'delta') streamed.set(e.itemId, streamed.get(e.itemId)! + e.text);
+  });
+  const items = await say(c.id, 'hello there, this is a test');
+  off();
+  const reply = last(items, 'agent');
+  assert.equal(reply.text, 'You said **hello there, this is a test**');
+  assert.equal(streamed.get(reply.id), reply.text);
+  assert.equal(items.filter((i) => i.kind === 'agent').length, 1);
+});
+
+test('a file write waits for approval, then happens', { skip }, async () => {
+  const cwd = tempDir('proj');
+  const file = path.join(cwd, 'new.txt');
+  const c = await engine.create(cwd);
+  let items = await say(c.id, `write ${file}`, 'needs-you');
+  const ask = last(items, 'ask');
+  assert.deepEqual([ask.label, ask.detail, ask.always, ask.edit?.after], ['Write this file?', 'new.txt', 'Allow all edits', 'made by the agent\n']);
+  assert.ok(!existsSync(file));
+  const done = until(c.id, 'idle');
+  await engine.answer(c.id, ask.id, { type: 'allow' });
+  await done;
+  items = await engine.items(c.id);
+  assert.equal(readFileSync(file, 'utf8'), 'made by the agent\n');
+  assert.equal(last(items, 'tool').state, 'done');
+});
+
+test('saying no means it does not run, and the reason reaches the agent', { skip }, async () => {
+  const cwd = tempDir('proj');
+  const c = await engine.create(cwd);
+  const ask = last(await say(c.id, 'run a command', 'needs-you'), 'ask');
+  const done = until(c.id, 'idle');
+  await engine.answer(c.id, ask.id, { type: 'deny', reason: 'use make instead' });
+  await done;
+  const items = await engine.items(c.id);
+  assert.ok(!existsSync(path.join(cwd, 'ran.txt')));
+  assert.equal(last(items, 'tool').state, 'stopped');
+  assert.match(last(items, 'agent').text, /use make instead/);
+});
+
+test('"always" for edits moves the conversation to auto-accept', { skip }, async () => {
+  const cwd = tempDir('proj');
+  const c = await engine.create(cwd);
+  const ask = last(await say(c.id, `write ${path.join(cwd, 'one.txt')}`, 'needs-you'), 'ask');
+  const done = until(c.id, 'idle');
+  await engine.answer(c.id, ask.id, { type: 'always' });
+  await done;
+  assert.equal((await engine.list()).find((x) => x.id === c.id)!.trust, 'edits');
+  await say(c.id, `write ${path.join(cwd, 'two.txt')}`);
+  assert.ok(existsSync(path.join(cwd, 'two.txt')));
+});
+
+test('questions are answered with a choice', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  const q = last(await say(c.id, 'which database', 'needs-you'), 'question');
+  assert.equal(q.questions[0]!.options.length, 2);
+  const done = until(c.id, 'idle');
+  await engine.answer(c.id, q.id, { type: 'answers', answers: { 'Which database?': 'Postgres' } });
+  await done;
+  assert.match(last(await engine.items(c.id), 'agent').text, /Postgres/);
+});
+
+test('stop works mid-reply and while waiting, and leaves nothing spinning', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  const streaming = new Promise<void>((ok) => { const off = engine.onEvent((e) => { if (e.type === 'delta' && e.conversationId === c.id) { off(); ok(); } }); });
+  await engine.send(c.id, 'talk for ages', []);
+  await streaming;
+  let idle = until(c.id, 'idle');
+  await engine.stop(c.id);
+  await idle;
+  assert.equal(last(await engine.items(c.id), 'note').text, 'Stopped');
+  await say(c.id, 'run a command', 'needs-you');
+  idle = until(c.id, 'idle');
+  await engine.stop(c.id);
+  await idle;
+  for (const i of await engine.items(c.id)) {
+    if (i.kind === 'ask') assert.equal(i.state, 'cancelled');
+    if (i.kind === 'tool') assert.equal(i.state, 'stopped');
+    if (i.kind === 'agent') assert.ok(!i.streaming);
+  }
+});
+
+test('conversations survive a restart, with the agent’s memory intact', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  await say(c.id, 'remember the word pineapple');
+  await engine.close();
+  engine = make();
+  await engine.load();
+  assert.equal(last(await engine.items(c.id), 'user').text, 'remember the word pineapple');
+  await say(c.id, 'second message');
+  assert.match(JSON.stringify(mock.requests.at(-1)!.messages), /pineapple/);
+});
+
+test('if the agent has lost the session, it starts fresh and still answers', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  await say(c.id, 'first');
+  await engine.close();
+  const index = path.join(dir, 'conversations.json');
+  writeFileSync(index, readFileSync(index, 'utf8').replace((await engine.list()).find((x) => x.id === c.id)!.sessionId!, '11111111-1111-4111-8111-111111111111'));
+  engine = make();
+  await engine.load();
+  const items = await say(c.id, 'are you there');
+  assert.match(last(items, 'agent').text, /are you there/);
+  assert.ok(items.some((i) => i.kind === 'note' && /starting fresh/.test(i.text)));
+});
+
+test('images reach the model; other files are passed by path', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const done = until(c.id, 'idle');
+  await engine.send(c.id, 'look', [{ name: 'shot.png', mime: 'image/png', data: png }, { name: 'notes.txt', mime: 'text/plain', data: Buffer.from('hi').toString('base64') }]);
+  await done;
+  const sent = JSON.stringify(mock.requests.at(-1)!.messages);
+  assert.match(sent, /"type":"image"/);
+  assert.match(sent, /notes\.txt/);
+});
+
+test('effort can change mid-conversation, reaches the model, and survives a restart', { skip }, async () => {
+  const sent = () => (mock.requests.at(-1) as { output_config?: { effort?: string } }).output_config?.effort;
+  const c = await engine.create(tempDir('proj'));
+  await say(c.id, 'one');
+  const usual = sent();
+  await engine.setEffort(c.id, 'max');
+  await say(c.id, 'two');
+  assert.equal(sent(), 'max');
+  await engine.close();
+  engine = make();
+  await engine.load();
+  assert.ok((await engine.agentInfo()).models.length, 'menus are ready before Claude Code starts');
+  await say(c.id, 'three');
+  assert.equal(sent(), 'max');
+  await engine.setEffort(c.id, 'default');
+  await say(c.id, 'four');
+  assert.equal(sent(), usual);
+});
+
+const titled = (id: string, title: string) => new Promise<void>((ok, fail) => {
+  const timer = setTimeout(() => fail(new Error(`Never named ${title}`)), 15_000);
+  const check = async () => { if ((await engine.list()).find((x) => x.id === id)!.title === title) { clearTimeout(timer); clearInterval(poll); ok(); } };
+  const poll = setInterval(() => void check(), 25);
+});
+
+test('conversations are named by what they are about, and renamed as they drift', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  await say(c.id, 'hello there, how does this work?');
+  await titled(c.id, 'Friendly greeting');
+  await say(c.id, 'now tell me about the walrus');
+  await say(c.id, 'and more about the walrus');
+  await titled(c.id, 'Walrus facts');
+});
+
+test('a name you chose is never replaced', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  await say(c.id, 'tell me about the walrus');
+  await engine.rename(c.id, 'Mine');
+  await say(c.id, 'walrus two');
+  await say(c.id, 'walrus three');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal((await engine.list()).find((x) => x.id === c.id)!.title, 'Mine');
+});
+
+test('older conversations are named when the app starts', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  await say(c.id, 'an old chat about the walrus');
+  await titled(c.id, 'Walrus facts');
+  await engine.close();
+  const index = path.join(dir, 'conversations.json');
+  const saved = JSON.parse(readFileSync(index, 'utf8'));
+  const old = saved.find((x: { id: string }) => x.id === c.id);
+  old.title = 'an old chat about the walrus';
+  delete old.namedAt;
+  writeFileSync(index, JSON.stringify(saved));
+  engine = make();
+  await engine.load();
+  await engine.catchUp();
+  assert.equal((await engine.list()).find((x) => x.id === c.id)!.title, 'Walrus facts');
+});
+
+test('menus are filled at launch even if nothing was saved and nothing has been said', { skip }, async () => {
+  const fresh = new ParleyEngine({ dir: tempDir('data'), env, trash: async () => {}, command: claudePath!, spawnPty: () => { throw new Error('unused'); } });
+  await fresh.load();
+  await fresh.catchUp();
+  const { models } = await fresh.agentInfo();
+  assert.ok(models.some((m) => m.efforts.length > 1));
+  await fresh.close();
+});
+
+test('being signed out offers a way to sign in', { skip }, async () => {
+  const signedOut = new ParleyEngine({ dir: tempDir('data'), env: { ...env, HOME: tempDir('home'), ANTHROPIC_API_KEY: undefined }, trash: async () => {}, command: claudePath!, spawnPty: () => { throw new Error('unused'); } });
+  await signedOut.load();
+  const c = await signedOut.create(tempDir('proj'));
+  const items = await say(c.id, 'hi', 'idle', signedOut);
+  assert.equal(last(items, 'note').action, 'sign-in');
+  assert.ok(!items.some((i) => i.kind === 'agent'));
+  await signedOut.close();
+});

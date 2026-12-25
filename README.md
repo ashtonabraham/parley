@@ -1,0 +1,63 @@
+# Parley
+
+A Mac app for working with Claude Code the way you'd message a person. You ask, it works, and it checks with you before it touches anything.
+
+![Approving an edit in Parley](docs/approve.png)
+
+[Watch the 30-second demo](docs/demo.mp4). It shows the real app and the real Claude Code, with the model's replies scripted so it plays the same every time.
+
+## What you can do
+
+- **Talk.** Each conversation belongs to a project folder. Replies stream in as bubbles, and the reading, editing and running in between folds into one line you can open.
+- **Decide.** Edits and commands arrive as a card with the actual diff or command. Allow it, always allow it, or say no and what you'd rather have.
+- **See how much freedom you gave.** Your bubbles are blue when Claude asks first, green when it can edit freely, violet when it can only plan. Scroll back and you can tell which messages were sent under which rules.
+- **Review.** Read every change since your last commit, comment on a line to send it back, and tick files off. If a file changes after you ticked it, the tick comes off. Only reviewed files can be committed.
+- **Choose the model and effort.** Pick both under the message box, per conversation, even partway through.
+- **Find it again.** Conversations are named after what they're about, and the name keeps up as the work moves on. Double-click a name to choose your own, or right-click for more.
+- **Run and look.** Each conversation has a terminal. When a dev server starts, there or in Claude's hands, it opens in the preview, and one button attaches a screenshot to your next message.
+
+![Commenting on a line of a change](docs/review.png)
+
+## Get it running
+
+You need a Mac, [Node.js](https://nodejs.org) 22.18 or newer, and [Claude Code](https://code.claude.com/docs) installed and signed in.
+
+```sh
+git clone https://github.com/ashtonabraham/parley.git
+cd parley
+npm install
+npm start
+```
+
+After that, double-clicking **Start Parley.command** does the same thing.
+
+`npm run package` builds a `.dmg` in `release/`.
+
+| Shortcut | |
+| --- | --- |
+| ⌘N | New conversation |
+| ⌘K | Find a conversation |
+| ⌘↩ | Allow what's being asked |
+| ⌘. | Stop |
+| ⌘1, ⌘2, ⌘3 | Changes, Terminal, Preview |
+| ⌘0 | All three at once |
+| `@` and `/` | Mention a file, use a command |
+
+## Privacy
+
+Parley has no server, account or analytics. It runs the `claude` command already on your computer, under your own sign-in. Conversations are saved as plain JSON in `~/Library/Application Support/Parley`.
+
+## How it works
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the design, the decisions behind it and the problems that took some solving.
+
+```sh
+npm test           # drives the real Claude Code CLI against a fake local API
+npm run browser    # the interface in a browser, for quick work on it
+```
+
+## Not there yet
+
+Claude Code only; no Codex. No phone companion. Mac only.
+
+Parley is an independent project, not made or endorsed by Anthropic. [MIT license](LICENSE).

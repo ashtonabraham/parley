@@ -1,0 +1,74 @@
+# How Parley works
+
+Parley is an interface for Claude Code. It does not call a model itself: it runs the `claude` command on your computer and turns what it says into a conversation. That keeps your sign-in, settings, permissions and project instructions exactly as they are in the terminal.
+
+```
+ Interface (React)            src/ui        sandboxed, no Node access
+        │  22 typed calls ↓   events ↑      src/shared/types.ts
+ Desktop shell (Electron)     src/main      windows, menus, notifications
+        │
+ Engine (plain Node)          src/core      knows nothing about Electron
+        ├── claude            one process per active conversation, JSON over stdio
+        ├── git               changes, discard, commit
+        ├── pty               one shell per conversation
+        └── JSON files        conversations and threads
+```
+
+The line that matters is between the engine and everything else. The engine imports neither Electron nor React, so the same code runs in the app, behind a small local server in a browser (`scripts/browser.ts`), and directly in tests.
+
+## Talking to Claude Code
+
+Claude Code can speak newline-delimited JSON on stdin and stdout. Chat messages go each way, and so do *control* messages, a small request and response protocol. Parley sends "change model", "change effort" and "interrupt". Claude Code sends "may I use this tool?" and waits for the answer. `src/core/agent.ts` is the only file that knows this format. Everything past it sees thirteen event types such as `text-delta`, `ask` and `turn-end`.
+
+Details that shaped it:
+
+- **Matching streamed text to finished text.** Words arrive as numbered blocks inside a message. The finished text then arrives separately, without the number. Finished blocks come in the order they opened, so each one settles the oldest open bubble.
+- **Every request gets a reply.** If Claude Code asks something Parley doesn't recognize, it gets an error back rather than silence. Otherwise a new kind of request in a future version would hang the conversation.
+- **Lost sessions.** Conversations continue with `--resume`. If Claude Code has cleared the session, Parley says so in the thread, starts a new one and resends your message.
+- **Names come from Claude Code too.** It can title a conversation from a short description. Parley sends the opening and the latest messages, after the first reply and then less and less often. A name you typed yourself is never replaced.
+- **Quiet processes are closed** after 15 minutes and resumed by your next message, so twenty old conversations don't mean twenty processes.
+
+## Decisions
+
+**Electron rather than SwiftUI.** SwiftUI would be smaller and more native. But this app is mostly formatted text, highlighted code, a terminal emulator and a web preview, which are things the web platform already does very well. Electron also means the full interface can be tested by a browser automation tool. The cost is a much larger download and more memory.
+
+**Color carries permission.** Messages apps made blue and green bubbles mean something. Here they answer the question that matters when you look back over an agent's work: what was it allowed to do when I said this? The mode is stored on each message, not looked up later.
+
+**Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed.
+
+**Reviewed is a fingerprint, not a flag.** Ticking a file stores a hash of its diff. When the agent edits it again the hash no longer matches, and the tick clears itself. Commits are limited to files whose tick still holds, so you can't commit code you haven't seen by accident.
+
+**Discarding is recoverable.** Undoing changes moves the current version to the Trash before restoring the committed one.
+
+**JSON files, not a database.** There is one small index and one file per thread. Saves are grouped, then written to a temporary file and renamed into place, so a crash leaves the last good copy. A file that can't be read is set aside, never overwritten.
+
+## Problems worth writing down
+
+**The home folder that was a Git repository.** Git looks upward for a repository. If your home folder is one, as it is for people who track their dotfiles, every project without its own repository appears to belong to it. Parley would have scanned, and offered to discard, everything in the home folder. A repository rooted at home now doesn't count unless you opened home itself.
+
+**File names that are patterns.** `[id].tsx` is an ordinary file name in many web projects, but to Git it also matches `i.tsx` and `d.tsx`. Every command that changes files uses `--literal-pathspecs`.
+
+**Being pulled back down.** The thread follows new text while you're at the bottom. Scrolling up should stop that, but the scroll event arrives a moment after the scroll, and a word landing in between would yank you back. Parley now compares the real scroll position before following. A test that passed only some of the time found this.
+
+**A bare PATH.** Apps opened from Finder don't get your shell's PATH, so `claude`, `node` and anything from Homebrew are missing. At launch Parley asks your login shell for its PATH, with a time limit in case the shell's setup hangs.
+
+**Two versions at once.** On a Mac, closing the window doesn't quit the app. Rebuild it, open it again, and the old process would load the new interface over the old engine. The terminal went blank and new features quietly went missing. Each build now carries a stamp, and Parley restarts itself if the one on disk is newer than the one running.
+
+## Safety
+
+The agent's output is untrusted: it can repeat text from any file or web page it reads.
+
+- The interface is sandboxed, with context isolation and a content security policy that allows only its own scripts.
+- Replies are sanitized after Markdown is rendered. Remote images become links, because loading one would tell its server that you'd read the message.
+- The main process accepts calls only from Parley's own page, and only the listed methods. The preview is a sandboxed frame, limited to addresses on this computer.
+- File paths from the interface are checked to be inside the project before anything is changed.
+
+## Tests
+
+`npm test` runs four layers:
+
+1. **Units**: diff parsing, line splitting, storage, wording, and Git against real temporary repositories.
+2. **Engine**: drives the *real* Claude Code CLI. Only the model is fake: `test/support/mock-anthropic.mjs` is a small local server with scripted replies, used with a throwaway home folder and a made-up key. If a Claude Code update changes the protocol, these tests fail.
+3. **Interface**: a real browser clicks through approving, reviewing, committing, the terminal, the preview and the rest, on top of the same real CLI.
+
+4. **App**: the real Electron app, for what a browser can't show: the native terminal, screenshots of the preview, and replacing an older copy that's still running.

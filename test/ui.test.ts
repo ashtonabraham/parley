@@ -1,0 +1,303 @@
+// The real interface, in a real browser, talking to the real CLI.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import type { Browser, Page } from 'playwright';
+import { serve } from '../scripts/browser.ts';
+import { claudePath, mockEnv, tempDir } from './support/claude-env.ts';
+import { startMock } from './support/mock-anthropic.mjs';
+import { agent, makeProject, title } from './support/scenario.mjs';
+
+const chromium = await import('playwright').then((p) => p.chromium, () => null);
+const built = existsSync(new URL('../dist/ui/index.js', import.meta.url));
+const skip = !claudePath ? 'Claude Code is not installed' : !chromium ? 'Playwright is not installed' : !built ? 'Run npm run build first' : false;
+const shots = process.env.SHOTS;
+
+let app: Awaited<ReturnType<typeof serve>>;
+let mock: Awaited<ReturnType<typeof startMock>>;
+let browser: Browser;
+let page: Page;
+let project: string;
+const problems: string[] = [];
+
+before(async () => {
+  if (skip) return;
+  project = makeProject(tempDir('ui'));
+  mock = await startMock(agent(project), { delay: 3, title });
+  app = await serve({ dir: tempDir('data'), env: mockEnv(mock.url), command: claudePath!, pick: () => project });
+  browser = await chromium!.launch({ executablePath: process.env.CHROME || undefined });
+  page = await browser.newPage({ viewport: { width: 1320, height: 840 }, deviceScaleFactor: shots ? 2 : 1 });
+  page.on('pageerror', (e) => problems.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+  await page.goto(app.url);
+});
+after(async () => { await browser?.close(); await app?.close(); mock?.close(); });
+
+const shot = async (name: string) => {
+  if (!shots) return;
+  mkdirSync(shots, { recursive: true });
+  for (const scheme of ['light', 'dark'] as const) { await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' }); await page.waitForTimeout(80); await page.screenshot({ path: path.join(shots, `${name}-${scheme}.png`) }); }
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: null });
+};
+const say = async (text: string) => { await page.getByRole('textbox', { name: 'Message' }).fill(text); await page.keyboard.press('Enter'); };
+const thread = () => page.getByRole('log');
+const idle = () => page.waitForFunction(() => document.querySelector('.thread-wrap [role=status]')!.textContent === '' || /Finished|Stopped/.test(document.querySelector('.thread-wrap [role=status]')!.textContent!));
+
+test('starting: pick a folder', { skip }, async () => {
+  await page.getByRole('heading', { name: /like you’d message a friend/ }).waitFor();
+  await shot('1-welcome');
+  await page.getByRole('button', { name: 'Choose a folder' }).click();
+  await page.getByText('What should we work on?').waitFor();
+});
+
+test('a whole fix: read, approve an edit, approve a command, get the answer', { skip }, async () => {
+  await say('The save button does nothing on my phone. Can you fix it?');
+  await page.getByRole('heading', { name: 'Make this edit?' }).waitFor();
+  assert.match(readFileSync(path.join(project, 'save.js'), 'utf8'), /mousedown/, 'nothing is written before approval');
+  await shot('2-approve-edit');
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await page.getByRole('heading', { name: 'Run this command?' }).waitFor();
+  assert.match(readFileSync(path.join(project, 'save.js'), 'utf8'), /'click'/);
+  await page.keyboard.press('Control+Enter'); // ⌘↩ allows
+  await thread().getByText('Fixed, and the tests pass.').waitFor();
+  await idle();
+  await page.getByRole('button', { name: 'Changes, 1 file' }).waitFor();
+  await page.locator('.row b', { hasText: 'Saving on phones' }).waitFor();
+});
+
+test('reviewing: comment on a line, mark as reviewed, notice later edits, commit', { skip }, async () => {
+  await page.getByRole('button', { name: /^Changes/ }).click();
+  const file = page.getByRole('region', { name: 'save.js' });
+  await file.getByRole('button', { name: 'Comment on line 8' }).click();
+  await page.getByPlaceholder('What should change here?').fill('Bring it back if they remove the recipe');
+  await shot('3-review');
+  await page.keyboard.press('Enter');
+  await page.locator('.tray').getByText('save.js:8').waitFor();
+  await page.locator('.tray').getByRole('button', { name: 'Remove comment' }).click();
+
+  await file.getByRole('checkbox', { name: 'Reviewed' }).check();
+  await page.getByRole('button', { name: 'Commit 1 file' }).waitFor();
+  writeFileSync(path.join(project, 'save.js'), `${readFileSync(path.join(project, 'save.js'), 'utf8')}// later\n`);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await file.getByText('Changed since you reviewed it').waitFor();
+  assert.equal(await file.getByRole('checkbox', { name: 'Reviewed' }).isChecked(), false);
+
+  await file.getByRole('checkbox', { name: 'Reviewed' }).check();
+  await page.getByRole('textbox', { name: 'Commit message' }).fill('Fix saving on phones');
+  await page.getByRole('button', { name: 'Commit 1 file' }).click();
+  await page.getByText('No changes since the last commit.').waitFor();
+});
+
+test('terminal: a server started there appears in the preview', { skip }, async () => {
+  await page.getByRole('button', { name: /^Terminal/ }).click();
+  await page.locator('.xterm').click();
+  await page.locator('.xterm-rows').getByText(/[$#]/).first().waitFor(); // The first prompt is not lost.
+  await page.keyboard.type('PORT=48731 npm run dev\n');
+  await page.locator('.panels .live').waitFor();
+  await shot('4-terminal');
+  await page.getByRole('button', { name: 'Close Changes' }).click();
+  await page.getByRole('button', { name: /^Preview/ }).click();
+  await page.frameLocator('iframe').getByRole('heading', { name: 'Recipe Box' }).waitFor();
+  await page.getByRole('button', { name: 'Phone size' }).click();
+  await shot('5-preview');
+  // Closing and reopening the panel keeps the session.
+  await page.getByRole('button', { name: 'Close Terminal' }).click();
+  await page.getByRole('button', { name: /^Terminal/ }).click();
+  await page.locator('.xterm-rows').getByText(/Recipe Box is running/).waitFor();
+  await page.locator('.xterm').click();
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+c'); // Not a shortcut while the terminal has the keyboard.
+  for (const name of ['Terminal', 'Preview']) await page.getByRole('button', { name: `Close ${name}` }).click();
+});
+
+test('questions are answered with one tap', { skip }, async () => {
+  await say('How should we keep recipes?');
+  await page.getByRole('button', { name: /In the browser/ }).waitFor();
+  await shot('6-question');
+  await page.getByRole('button', { name: /In the browser/ }).click();
+  await page.locator('.mine .bubble', { hasText: 'In the browser' }).waitFor();
+  await thread().getByText('nothing to move').waitFor();
+  await idle();
+});
+
+test('saying no: the file is not written', { skip }, async () => {
+  await say('Please add notes');
+  await page.getByRole('heading', { name: 'Write this file?' }).waitFor();
+  await page.getByRole('button', { name: 'No', exact: true }).click();
+  await page.getByPlaceholder(/What should it do instead/).fill('not now');
+  await page.keyboard.press('Enter');
+  await thread().getByText('I’ll leave that as it is').waitFor();
+  assert.ok(!existsSync(path.join(project, 'notes.md')));
+  await idle();
+});
+
+test('trust changes the color of your messages and what needs asking', { skip }, async () => {
+  await page.getByRole('button', { name: 'How much Claude can do without asking' }).click();
+  await shot('7-trust');
+  await page.getByRole('menuitemradio', { name: /Edit freely/ }).click();
+  await page.locator('.composer.trust-edits').waitFor();
+  await say('OK, add notes after all');
+  await thread().getByText('Added notes.md').waitFor();
+  assert.ok(existsSync(path.join(project, 'notes.md')));
+  assert.equal(await page.locator('.mine.trust-edits').last().locator('.bubble').innerText(), 'OK, add notes after all');
+  await idle();
+});
+
+test('long command names never make the thread scroll sideways', { skip }, async () => {
+  await say('long label please');
+  await thread().getByText('Checked.').waitFor();
+  await page.getByRole('button', { name: /^Preview/ }).click();
+  const spill = await page.locator('.work').last().evaluate((el) => el.getBoundingClientRect().right - document.querySelector('.thread')!.getBoundingClientRect().right);
+  assert.ok(spill <= 0, `spills by ${spill}px`);
+  assert.equal(await page.locator('.thread').evaluate((el) => el.scrollWidth - el.clientWidth), 0);
+  await page.getByRole('button', { name: 'Close Preview' }).click();
+  await idle();
+});
+
+test('replies cannot run code in the app', { skip }, async () => {
+  await say('cause trouble');
+  await page.getByRole('cell', { name: '2' }).waitFor();
+  await thread().getByText('a link').click();
+  assert.equal(await page.evaluate(() => (window as unknown as { hacked?: number }).hacked), undefined);
+  assert.equal(await page.locator('.md img, .md script').count(), 0);
+  await idle();
+});
+
+test('reading back is not interrupted by new text; stop works', { skip }, async () => {
+  await say('tell me a long story');
+  await page.getByText('Paragraph 30.').waitFor();
+  await page.locator('.thread').evaluate((el) => { el.scrollTop = 0; });
+  await page.getByRole('button', { name: 'Jump to latest' }).waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('.thread').evaluate((el) => el.scrollTop), 0);
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await page.getByText('Stopped', { exact: true }).first().waitFor();
+});
+
+test('effort can be picked', { skip }, async () => {
+  await page.getByRole('button', { name: 'Effort' }).click();
+  await shot('10-effort');
+  await page.getByRole('menuitemradio', { name: /^High/ }).click();
+  await page.getByRole('button', { name: 'Effort' }).getByText('High effort').waitFor();
+});
+
+test('typing @ and / offers files and commands', { skip }, async () => {
+  const box = page.getByRole('textbox', { name: 'Message' });
+  await box.fill('');
+  await box.pressSequentially('Look at @sto');
+  await page.getByRole('option', { name: 'store.js' }).waitFor();
+  await shot('8-mention');
+  await page.keyboard.press('Enter');
+  assert.equal(await box.inputValue(), 'Look at @store.js ');
+  await box.fill('');
+  await box.pressSequentially('/comp');
+  await page.getByRole('option', { name: /\/compact/ }).waitFor();
+  await page.keyboard.press('Escape');
+  await box.fill('');
+});
+
+test('images can be pasted and seen before sending', { skip }, async () => {
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2400; canvas.height = 1500;
+    canvas.getContext('2d')!.fillRect(0, 0, 900, 900);
+    const blob = await new Promise<Blob>((ok) => canvas.toBlob((b) => ok(b!)));
+    const data = new DataTransfer();
+    data.items.add(new File([blob], 'screen.png', { type: 'image/png' }));
+    document.getElementById('composer')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await page.locator('.tray img').waitFor();
+  await say('What do you see?');
+  await page.locator('.mine img.shot').waitFor();
+  await thread().getByText('Happy to help').last().waitFor();
+  assert.match(JSON.stringify(mock.requests.at(-1)!.messages), /"type":"image"/);
+  await idle();
+  await page.waitForTimeout(200);
+  assert.ok(await page.locator('.thread').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight) < 5, 'still following after the image loaded');
+});
+
+test('conversations can be found, renamed and deleted; history survives a reload', { skip }, async () => {
+  await page.getByRole('button', { name: 'New conversation' }).click();
+  await page.getByRole('menuitem', { name: /recipe-box/ }).click();
+  await page.getByText('What should we work on?').waitFor();
+  await say('Hello again');
+  await thread().getByText('What would you like to change?').waitFor();
+  await idle();
+  await page.reload();
+  await page.locator('.mine', { hasText: 'Hello again' }).waitFor();
+  const row = page.locator('.row', { hasText: 'A quick hello' });
+  await row.locator('b').dblclick();
+  await page.getByRole('textbox', { name: 'Name' }).fill('Second thread');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.getByRole('searchbox').count(), 0);
+  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('searchbox').fill('second');
+  assert.equal(await page.locator('.row').count(), 1);
+  await page.waitForTimeout(250);
+  await shot('13-search');
+  await page.keyboard.press('Escape');
+  await page.getByRole('searchbox').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.row').count(), 2);
+  await shot('9-list');
+  // Right-click and the dots open the same menu.
+  await page.locator('.row', { hasText: 'Second thread' }).click({ button: 'right' });
+  await shot('9-menu');
+  await page.getByRole('menuitem', { name: 'Rename' }).click();
+  await page.getByRole('textbox', { name: 'Name' }).fill('Third name');
+  await page.keyboard.press('Enter');
+  await page.getByRole('heading', { name: 'Third name' }).dblclick();
+  await page.getByRole('textbox', { name: 'Name' }).fill('Never mind');
+  await page.keyboard.press('Escape');
+  await page.getByRole('heading', { name: 'Third name' }).dblclick();
+  await page.getByRole('textbox', { name: 'Name' }).fill('From the top');
+  await page.keyboard.press('Enter');
+  await page.locator('.row', { hasText: 'From the top' }).hover();
+  await page.getByRole('button', { name: 'Options for From the top' }).click();
+  await page.getByRole('menuitem', { name: 'Delete…' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.locator('.row', { hasText: 'From the top' }).waitFor({ state: 'detached' });
+});
+
+test('all three panels at once: stacked, side by side when there is room, without restarting', { skip }, async () => {
+  await page.getByRole('button', { name: 'Show all' }).click();
+  for (const name of ['Changes', 'Terminal', 'Preview']) await page.getByRole('region', { name, exact: true }).waitFor();
+  await page.locator('.xterm').click();
+  await page.keyboard.type('PORT=48732 npm run dev\n');
+  await page.frameLocator('iframe').getByRole('button', { name: 'Save recipe' }).click();
+  await page.frameLocator('iframe').getByRole('button', { name: 'Saved' }).waitFor();
+  await shot('11-all');
+  const box = async (name: string) => (await page.getByRole('region', { name, exact: true }).boundingBox())!;
+  assert.equal((await box('Preview')).x, (await box('Changes')).x);
+
+  const before = await box('Terminal');
+  const edge = (await page.getByRole('separator', { name: 'Resize Terminal' }).boundingBox())!;
+  await page.mouse.move(edge.x + 100, edge.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + 100, edge.y - 56, { steps: 4 });
+  await page.mouse.up();
+  assert.ok(Math.abs((await box('Terminal')).height - before.height - 60) < 3);
+
+  await page.setViewportSize({ width: 1728, height: 1050 });
+  await page.waitForTimeout(100);
+  assert.ok((await box('Preview')).x > (await box('Changes')).x);
+  await shot('12-all-wide');
+  await page.frameLocator('iframe').getByRole('button', { name: 'Saved' }).waitFor(); // Still the same page.
+  await page.setViewportSize({ width: 1320, height: 840 });
+  await page.locator('.xterm').click();
+  await page.keyboard.press('Control+c');
+  await page.getByRole('button', { name: 'Show all' }).click();
+  assert.equal(await page.locator('.inspector').count(), 0);
+});
+
+test('everything clickable shows the pointing hand', { skip }, async () => {
+  for (const name of [/^Changes/, /^Preview/]) {
+    await page.getByRole('button', { name }).click();
+    await page.waitForTimeout(150);
+    const wrong = await page.evaluate(() => [...document.querySelectorAll('button:enabled, a, label:has([type=checkbox]), [type=checkbox]')].flatMap((el) => [el, ...el.querySelectorAll('*:not(input)')])
+      .filter((el) => getComputedStyle(el).cursor !== 'pointer').map((el) => el.outerHTML.slice(0, 120)));
+    assert.deepEqual(wrong, []);
+  }
+});
+
+test('nothing went wrong in the console along the way', { skip }, () => { assert.deepEqual(problems, []); });

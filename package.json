@@ -1,0 +1,52 @@
+{
+  "name": "parley",
+  "productName": "Parley",
+  "version": "0.1.0",
+  "description": "A Mac app for messaging Claude Code: chat, approve, review, preview.",
+  "license": "MIT",
+  "author": "Ashton",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.cjs",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "npm run build && node scripts/prepare.mjs && electron .",
+    "build": "node scripts/build.mjs",
+    "browser": "npm run build && node scripts/browser.ts",
+    "check": "tsc -p .",
+    "test": "npm run build && node --test --test-timeout=60000 test/*.test.ts",
+    "package": "npm run build && node scripts/prepare.mjs && electron-builder --mac --publish never"
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "dompurify": "^3.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.0.0",
+    "esbuild": "^0.28.0",
+    "highlight.js": "^11.11.0",
+    "marked": "^18.0.0",
+    "playwright": "^1.60.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "typescript": "^6.0.0"
+  },
+  "build": {
+    "directories": { "output": "release" },
+    "appId": "app.parley.desktop",
+    "files": ["dist/**/*", "!dist/**/*.map", "package.json"],
+    "asarUnpack": ["**/node-pty/**"],
+    "npmRebuild": false,
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }],
+      "icon": "build/icon.png"
+    }
+  }
+}

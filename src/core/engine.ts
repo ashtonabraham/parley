@@ -1,0 +1,504 @@
+import { randomUUID } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  AgentItem, AskItem, Attachment, Changes, Conversation, Decision, Effort, Engine, EngineEvent, Health, Item,
+  ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TermHistory, ToolItem, Trust, Upload,
+} from '../shared/types.ts';
+import { Agent, type AgentEvent } from './agent.ts';
+import { describeAlways, describeEdit, describeTool, digest, titleFrom } from './describe.ts';
+import * as git from './git.ts';
+import { findCommand, versionOf } from './locate.ts';
+import { Store } from './store.ts';
+import { findServer, Terminals, type SpawnPty } from './terminal.ts';
+
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_OUTPUT = 12_000;
+/** A quiet agent process is closed after this long; the next message resumes it. */
+const IDLE_MS = 15 * 60 * 1000;
+const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'Task', 'Agent']);
+
+/** Conversations drift, so they are named again after this many of your messages. */
+const RENAME_AT = [1, 3, 8, 20, 50];
+const UNNAMED = 'New conversation';
+
+type AskLike = AskItem | PlanItem | QuestionItem;
+interface PendingAsk { requestId: string; input: Record<string, unknown>; suggestions?: unknown[]; item: AskLike }
+
+interface Thread {
+  info: Conversation;
+  items: Item[] | null; // null until first opened
+  agent?: Agent;
+  idle?: NodeJS.Timeout;
+  asks: Map<string, PendingAsk>;
+  /** Streaming bubbles by the agent's block key. */
+  live: Map<string, AgentItem>;
+  /** The last message sent, kept so it can be retried if resuming fails. */
+  lastSent?: Record<string, unknown>[];
+}
+
+export interface EngineOptions {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  spawnPty: SpawnPty;
+  trash: (path: string) => Promise<void>;
+  command?: string;
+}
+
+export class ParleyEngine implements Engine {
+  private threads = new Map<string, Thread>();
+  private listeners = new Set<(e: EngineEvent) => void>();
+  private store: Store;
+  private terminals: Terminals;
+  private opts: EngineOptions;
+  private info: { commands: SlashCommand[]; models: ModelOption[] } = { commands: [], models: [] };
+
+  constructor(opts: EngineOptions) {
+    this.opts = opts;
+    this.store = new Store(opts.dir);
+    this.terminals = new Terminals(opts.spawnPty, (e) => this.emit(e));
+  }
+
+  async load(): Promise<void> {
+    this.info = (await this.store.loadAgentInfo()) ?? this.info;
+    for (const info of await this.store.load()) {
+      // Nothing is running yet, whatever was true when the app last closed.
+      this.threads.set(info.id, { info: { ...info, effort: info.effort ?? 'default', status: 'idle' }, items: null, asks: new Map(), live: new Map() });
+    }
+  }
+
+  onEvent(fn: (e: EngineEvent) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  private emit(e: EngineEvent): void { for (const fn of this.listeners) fn(e); }
+
+  async close(): Promise<void> {
+    this.terminals.closeAll();
+    for (const t of this.threads.values()) { clearTimeout(t.idle); t.agent?.close(); }
+    await this.store.flush();
+  }
+
+  // ── Reading ────────────────────────────────────────────────────────────────
+
+  private async command(): Promise<string | null> {
+    return this.opts.command ?? findCommand('claude', this.opts.env.PATH ?? '');
+  }
+  async health(): Promise<Health> {
+    const cmd = await this.command();
+    return { claude: cmd ? { path: cmd, version: await versionOf(cmd, this.opts.env) } : null, platform: process.platform };
+  }
+  async list(): Promise<Conversation[]> { return [...this.threads.values()].map((t) => t.info); }
+  async agentInfo() { return this.info; }
+
+  async items(id: string): Promise<Item[]> { return this.itemsOf(this.get(id)); }
+
+  private async itemsOf(t: Thread): Promise<Item[]> {
+    if (t.items) return t.items;
+    const loaded = await this.store.loadItems(t.info.id);
+    if (t.items) return t.items; // Another caller got here first.
+    t.items = loaded.map(settle);
+    return t.items;
+  }
+
+  private get(id: string): Thread {
+    const t = this.threads.get(id);
+    if (!t) throw new Error('That conversation no longer exists.');
+    return t;
+  }
+
+  // ── Conversations ──────────────────────────────────────────────────────────
+
+  async create(cwd: string): Promise<Conversation> {
+    const full = path.resolve(cwd);
+    if (!(await stat(full).catch(() => null))?.isDirectory()) throw new Error('Choose a folder that exists.');
+    const now = Date.now();
+    const info: Conversation = {
+      id: randomUUID(), title: UNNAMED, titled: false, cwd: full, trust: 'ask', model: 'default', effort: 'default',
+      createdAt: now, updatedAt: now, preview: '', unread: false, status: 'idle',
+    };
+    const t: Thread = { info, items: [], asks: new Map(), live: new Map() };
+    this.threads.set(info.id, t);
+    this.changed(info);
+    // The very first time, start Claude Code early to learn which models and commands it offers.
+    if (!this.info.models.length) void this.agentFor(t, true);
+    return info;
+  }
+
+  async remove(id: string): Promise<void> {
+    const t = this.get(id);
+    this.threads.delete(id);
+    clearTimeout(t.idle);
+    t.agent?.close();
+    this.terminals.close(id);
+    await this.store.remove(id);
+    this.store.saveIndex(() => this.index());
+    this.emit({ type: 'removed', id });
+  }
+
+  async rename(id: string, title: string): Promise<void> {
+    const { info } = this.get(id);
+    const name = title.trim();
+    if (!name) return;
+    info.title = name.slice(0, 120);
+    info.titled = true;
+    this.changed(info);
+  }
+
+  async markRead(id: string): Promise<void> {
+    const { info } = this.get(id);
+    if (info.unread) { info.unread = false; this.changed(info); }
+  }
+
+  private index(): Conversation[] { return [...this.threads.values()].map((t) => t.info); }
+  private changed(info: Conversation): void {
+    if (!this.threads.has(info.id)) return;
+    this.store.saveIndex(() => this.index());
+    this.emit({ type: 'conversation', conversation: { ...info } });
+  }
+
+  private put(t: Thread, item: Item): void {
+    if (!this.threads.has(t.info.id)) return;
+    const items = t.items!;
+    // Updates are nearly always to something recent, so search from the end.
+    const at = items.findLastIndex((i) => i.id === item.id);
+    if (at < 0) items.push(item); else items[at] = item;
+    this.store.saveItems(t.info.id, () => items);
+    this.emit({ type: 'item', conversationId: t.info.id, item: { ...item } });
+  }
+  private note(t: Thread, text: string, tone: NoteItem['tone'] = 'quiet', action?: NoteItem['action']): void {
+    this.put(t, { kind: 'note', id: randomUUID(), at: Date.now(), text, tone, action });
+  }
+  private setStatus(t: Thread, status: Status): void {
+    if (t.info.status === status) return;
+    t.info.status = status;
+    this.changed(t.info);
+  }
+
+  // ── Talking ────────────────────────────────────────────────────────────────
+
+  async send(id: string, text: string, uploads: Upload[]): Promise<void> {
+    const t = this.get(id);
+    await this.itemsOf(t);
+    if (!text.trim() && !uploads.length) return;
+
+    const attachments: Attachment[] = [];
+    const content: Record<string, unknown>[] = [];
+    const references: string[] = [];
+    for (const up of uploads) {
+      const data = up.data ? Buffer.from(up.data, 'base64') : null;
+      const file = up.path || (data ? await this.store.addAttachment(id, up.name, data) : '');
+      if (!file) continue;
+      attachments.push({ name: up.name, path: file, mime: up.mime, thumb: up.thumb });
+      const image = IMAGE_TYPES.has(up.mime) ? (data ?? await readFile(file).catch(() => null)) : null;
+      if (image && image.length <= MAX_IMAGE_BYTES) {
+        content.push({ type: 'image', source: { type: 'base64', media_type: up.mime, data: image.toString('base64') } });
+      } else references.push(file);
+    }
+    const body = [text.trim(), references.length ? `Attached files:\n${references.map((r) => `- ${r}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
+    if (body) content.push({ type: 'text', text: body });
+
+    // A reply sent while something is waiting on you answers it: no, do this instead.
+    for (const ask of [...t.asks.values()]) this.settleAsk(t, ask, { type: 'deny', reason: 'See my next message.' });
+
+    this.put(t, { kind: 'user', id: randomUUID(), at: Date.now(), text: text.trim(), attachments, trust: t.info.trust });
+    t.info.preview = text.trim().slice(0, 160) || attachments[0]?.name || '';
+    t.info.updatedAt = Date.now();
+    this.changed(t.info);
+
+    t.lastSent = content;
+    const agent = await this.agentFor(t);
+    if (!agent) return;
+    this.setStatus(t, 'working');
+    agent.send(content);
+    if (t.info.title === UNNAMED) void this.name(t); // A first name straight away; the reply improves it.
+  }
+
+  // ── Naming ─────────────────────────────────────────────────────────────────
+
+  /** Name a conversation after what it's about. Never touches a name you chose. */
+  private async name(t: Thread, by: Agent | undefined = t.agent): Promise<void> {
+    const items = await this.itemsOf(t);
+    const sent = items.filter((i) => i.kind === 'user').length;
+    const answered = items.some((i) => i.kind === 'agent');
+    const title = t.info.titled ? null : await by?.nameFor(digest(items));
+    if (t.info.titled || !this.threads.has(t.info.id)) return; // You may have named it meanwhile.
+    if (title) {
+      t.info.title = title.slice(0, 80);
+      if (answered) t.info.namedAt = sent;
+    } else if (answered && t.info.title === UNNAMED) {
+      // Too little to summarise, like a lone "hi". Use that until there's more.
+      const first = items.find((i) => i.kind === 'user');
+      t.info.title = titleFrom(first?.text ?? '') || first?.attachments[0]?.name || UNNAMED;
+    } else return;
+    this.changed(t.info);
+  }
+
+  private async nameIfDue(t: Thread): Promise<void> {
+    const sent = t.items!.filter((i) => i.kind === 'user').length;
+    const last = t.info.namedAt ?? 0;
+    if (!t.info.titled && RENAME_AT.some((n) => n > last && n <= sent)) await this.name(t);
+  }
+
+  /**
+   * Catch up when the app starts: name conversations from before Parley could,
+   * and learn which models and commands are on offer so the menus are never empty.
+   */
+  async catchUp(): Promise<void> {
+    const older = [...this.threads.values()].filter((t) => !t.info.titled && t.info.namedAt === undefined && t.info.preview).slice(-30);
+    const command = older.length || !this.info.models.length ? await this.command() : null;
+    if (!command) return;
+    let known = (): void => {};
+    const ready = new Promise<void>((done) => { known = done; });
+    const helper = new Agent({ command, cwd: this.opts.dir, env: this.opts.env, trust: 'plan', model: 'default', effort: 'default' }, (e) => {
+      if (e.type === 'ready') this.learn(e);
+      if (e.type === 'ready' || e.type === 'exit') known();
+    });
+    await ready;
+    for (const t of older) if (helper.alive) await this.name(t, helper);
+    helper.close();
+  }
+
+  private async agentFor(t: Thread, quiet = false): Promise<Agent | null> {
+    clearTimeout(t.idle);
+    if (t.agent?.alive) return t.agent;
+    const command = await this.command();
+    if (!command && quiet) return null;
+    if (!command) { this.note(t, 'Claude Code isn’t installed on this computer, so there’s nobody to reply. Install it, then send your message again.', 'problem'); return null; }
+    if (!(await stat(t.info.cwd).catch(() => null))) { this.note(t, `The folder ${t.info.cwd} has moved or been deleted.`, 'problem'); return null; }
+    if (t.agent?.alive) return t.agent; // Started while we were checking.
+    const agent: Agent = new Agent(
+      { command, cwd: t.info.cwd, env: this.opts.env, trust: t.info.trust, model: t.info.model, effort: t.info.effort, resume: t.info.sessionId, readableDirs: [this.store.attachments] },
+      (e) => { if (t.agent === agent) this.onAgent(t, agent, e); },
+    );
+    t.agent = agent;
+    return agent;
+  }
+
+  async stop(id: string): Promise<void> {
+    const t = this.get(id);
+    if (t.info.status !== 'idle') t.agent?.interrupt();
+  }
+
+  async setTrust(id: string, trust: Trust): Promise<void> {
+    const t = this.get(id);
+    t.info.trust = trust;
+    t.agent?.setTrust(trust);
+    this.changed(t.info);
+  }
+  async setModel(id: string, model: string): Promise<void> {
+    const t = this.get(id);
+    t.info.model = model;
+    t.agent?.setModel(model);
+    // Not every model has every level.
+    const offered = this.info.models.find((m) => m.value === model)?.efforts;
+    if (offered && t.info.effort !== 'default' && !offered.includes(t.info.effort)) await this.setEffort(id, 'default');
+    this.changed(t.info);
+  }
+  async setEffort(id: string, effort: Effort): Promise<void> {
+    const t = this.get(id);
+    t.info.effort = effort;
+    t.agent?.setEffort(effort);
+    this.changed(t.info);
+  }
+
+  async answer(id: string, askId: string, decision: Decision): Promise<void> {
+    const t = this.get(id);
+    const ask = t.asks.get(askId);
+    if (ask) this.settleAsk(t, ask, decision);
+  }
+
+  private settleAsk(t: Thread, ask: PendingAsk, d: Decision): void {
+    t.asks.delete(ask.item.id);
+    const { item, input, requestId } = ask;
+    if (d.type === 'deny') {
+      item.state = 'denied';
+      t.agent?.deny(requestId, d.reason ? `The user said no, and replied: ${d.reason}` : 'The user said no. Stop and ask what they would like instead.');
+    } else if (d.type === 'answers') {
+      item.state = 'allowed';
+      if (item.kind === 'question') { item.answers = d.answers; item.trust = t.info.trust; }
+      t.agent?.allow(requestId, { ...input, answers: d.answers });
+    } else {
+      item.state = d.type === 'always' ? 'always' : 'allowed';
+      t.agent?.allow(requestId, input, d.type === 'always' ? ask.suggestions : undefined);
+    }
+    this.put(t, item);
+    this.setStatus(t, t.asks.size ? 'needs-you' : 'working');
+  }
+
+  // ── Listening ──────────────────────────────────────────────────────────────
+
+  private learn(e: Extract<AgentEvent, { type: 'ready' }>): void {
+    this.info = { commands: e.commands, models: e.models };
+    this.store.saveAgentInfo(this.info);
+    this.emit({ type: 'agent-info', ...this.info });
+  }
+
+  private onAgent(t: Thread, agent: Agent, e: AgentEvent): void {
+    switch (e.type) {
+      case 'ready':
+        this.learn(e);
+        break;
+      case 'session':
+        if (t.info.sessionId !== e.sessionId) { t.info.sessionId = e.sessionId; this.changed(t.info); }
+        break;
+      case 'turn-start':
+        clearTimeout(t.idle);
+        if (t.info.status === 'idle') this.setStatus(t, 'working');
+        break;
+      case 'text-start': {
+        const item: AgentItem = { kind: 'agent', id: randomUUID(), at: Date.now(), text: '', streaming: true };
+        t.live.set(e.key, item);
+        break; // Shown with its first words, so there is never an empty bubble.
+      }
+      case 'text-delta': {
+        const item = t.live.get(e.key);
+        if (!item) break;
+        const first = !item.text;
+        item.text += e.text;
+        if (first) this.put(t, item);
+        else this.emit({ type: 'delta', conversationId: t.info.id, itemId: item.id, text: e.text });
+        break;
+      }
+      case 'text': {
+        const item = t.live.get(e.key) ?? { kind: 'agent' as const, id: randomUUID(), at: Date.now(), text: '' };
+        t.live.delete(e.key);
+        if (!e.text.trim()) break;
+        item.text = e.text;
+        delete item.streaming;
+        this.put(t, item);
+        t.info.preview = e.text.replace(/[`*#]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
+        t.info.updatedAt = Date.now();
+        this.changed(t.info);
+        const url = findServer(e.text);
+        if (url) this.emit({ type: 'server-found', conversationId: t.info.id, url });
+        break;
+      }
+      case 'tool':
+        if (e.tool === 'AskUserQuestion' || e.tool === 'ExitPlanMode') break; // These get their own cards.
+        this.put(t, { kind: 'tool', id: e.id, at: Date.now(), tool: e.tool, ...describeTool(e.tool, e.input, t.info.cwd), state: 'running' });
+        break;
+      case 'tool-result': this.onToolResult(t, e.id, e.ok, e.output); break;
+      case 'ask': this.onAsk(t, e); break;
+      case 'ask-cancelled':
+        for (const [key, ask] of t.asks) {
+          if (ask.requestId !== e.requestId) continue;
+          t.asks.delete(key);
+          ask.item.state = 'cancelled';
+          this.put(t, ask.item);
+        }
+        if (t.info.status === 'needs-you' && !t.asks.size) this.setStatus(t, 'working');
+        break;
+      case 'trust':
+        if (t.info.trust !== e.trust) { t.info.trust = e.trust; this.changed(t.info); }
+        break;
+      case 'turn-end': this.onTurnEnd(t, agent, e); break;
+      case 'exit':
+        t.agent = undefined;
+        if (t.info.status !== 'idle') {
+          this.wrapUp(t);
+          this.note(t, e.stderr ? `Claude Code stopped unexpectedly: ${e.stderr.split('\n').at(-1)}` : 'Claude Code stopped unexpectedly. Send a message to pick up where you left off.', 'problem');
+          this.finishTurn(t);
+        }
+        break;
+    }
+  }
+
+  private onToolResult(t: Thread, id: string, ok: boolean, output: string): void {
+    const item = t.items!.findLast((i): i is ToolItem => i.kind === 'tool' && i.id === id);
+    if (!item) return;
+    const denied = t.items!.some((i) => i.kind === 'ask' && i.id === `ask-${id}` && (i.state === 'denied' || i.state === 'cancelled'));
+    item.state = denied ? 'stopped' : ok ? 'done' : 'failed';
+    if (!denied) item.output = output.length > MAX_OUTPUT ? `${output.slice(0, MAX_OUTPUT)}\n… ${(output.length - MAX_OUTPUT).toLocaleString('en-US')} more characters` : output;
+    this.put(t, item);
+    if (FILE_TOOLS.has(item.tool)) this.emit({ type: 'files-touched', conversationId: t.info.id });
+    const url = item.tool === 'Bash' ? findServer(output) : null;
+    if (url) this.emit({ type: 'server-found', conversationId: t.info.id, url });
+  }
+
+  private onAsk(t: Thread, e: Extract<AgentEvent, { type: 'ask' }>): void {
+    const common = { id: `ask-${e.toolId}`, at: Date.now(), state: 'pending' as const };
+    const item: AskLike =
+      e.tool === 'AskUserQuestion' ? { ...common, kind: 'question', questions: (e.input.questions ?? []) as QuestionItem['questions'] }
+      : e.tool === 'ExitPlanMode' ? { ...common, kind: 'plan', plan: String(e.input.plan ?? '') }
+      : { ...common, kind: 'ask', tool: e.tool, ...describeTool(e.tool, e.input, t.info.cwd, true), edit: describeEdit(e.tool, e.input), always: describeAlways(e.suggestions) };
+    t.asks.set(item.id, { requestId: e.requestId, input: e.input, suggestions: e.suggestions, item });
+    this.put(t, item);
+    t.info.unread = true;
+    t.info.updatedAt = Date.now();
+    t.info.status = 'needs-you';
+    this.changed(t.info);
+  }
+
+  private onTurnEnd(t: Thread, agent: Agent, e: Extract<AgentEvent, { type: 'turn-end' }>): void {
+    if (e.problem === 'lost-session' && t.lastSent) {
+      // Claude Code clears old sessions. Start fresh and resend rather than fail.
+      t.info.sessionId = undefined;
+      t.agent = undefined;
+      agent.close();
+      this.note(t, 'Claude Code no longer has this conversation’s history, so it’s starting fresh from here.');
+      const content = t.lastSent;
+      void this.agentFor(t).then((fresh) => fresh?.send(content));
+      return;
+    }
+    this.wrapUp(t);
+    if (e.problem === 'signed-out') this.note(t, 'Claude Code isn’t signed in. Sign in from the terminal, then send your message again.', 'problem', 'sign-in');
+    else if (e.problem === 'error') this.note(t, e.message || 'Something went wrong in Claude Code.', 'problem');
+    else if (!e.ok) this.note(t, 'Stopped');
+    else if (e.durationMs >= 1000) this.note(t, `Finished in ${duration(e.durationMs)}`);
+    this.finishTurn(t);
+    this.emit({ type: 'files-touched', conversationId: t.info.id });
+    if (!e.problem) void this.nameIfDue(t);
+    // A signed-out process never recovers, so the next message should start a new one.
+    if (e.problem === 'signed-out') { t.agent = undefined; agent.close(); return; }
+    clearTimeout(t.idle);
+    t.idle = setTimeout(() => { if (t.info.status === 'idle') { t.agent?.close(); t.agent = undefined; } }, IDLE_MS);
+    t.idle.unref();
+  }
+
+  private finishTurn(t: Thread): void {
+    t.info.unread = true;
+    t.info.status = 'idle';
+    t.info.updatedAt = Date.now();
+    this.changed(t.info);
+  }
+
+  /** Nothing may be left spinning once a turn is over. */
+  private wrapUp(t: Thread): void {
+    t.asks.clear();
+    t.live.clear();
+    for (const [i, item] of t.items!.entries()) {
+      const settled = settle(item);
+      if (settled !== item) { t.items![i] = settled; this.put(t, settled); }
+    }
+  }
+
+  // ── Project tools ──────────────────────────────────────────────────────────
+
+  async changes(id: string): Promise<Changes> { return git.changes(this.get(id).info.cwd); }
+  async startTracking(id: string): Promise<void> { return git.startTracking(this.get(id).info.cwd); }
+  async discard(id: string, file: string): Promise<void> { return git.discard(this.get(id).info.cwd, file, this.opts.trash); }
+  async commit(id: string, message: string, paths: string[]): Promise<void> { return git.commit(this.get(id).info.cwd, message, paths); }
+  async findFiles(id: string, query: string): Promise<string[]> { return git.findFiles(this.get(id).info.cwd, query); }
+
+  async termOpen(id: string, cols: number, rows: number): Promise<TermHistory> {
+    const { cwd } = this.get(id).info;
+    return this.terminals.start(id, cwd || os.homedir(), this.opts.env, cols, rows);
+  }
+  async termInput(id: string, data: string): Promise<void> { this.terminals.write(id, data); }
+  async termResize(id: string, cols: number, rows: number): Promise<void> { this.terminals.resize(id, cols, rows); }
+}
+
+/** Close out anything in progress. Returns the same object when there is nothing to do. */
+function settle(item: Item): Item {
+  if (item.kind === 'tool' && item.state === 'running') return { ...item, state: 'stopped' };
+  if ((item.kind === 'ask' || item.kind === 'plan' || item.kind === 'question') && item.state === 'pending') return { ...item, state: 'cancelled' };
+  if (item.kind === 'agent' && item.streaming) { const { streaming: _, ...rest } = item; return rest; }
+  return item;
+}
+
+function duration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} second${s === 1 ? '' : 's'}`;
+  const m = Math.floor(s / 60);
+  return s % 60 ? `${m} min ${s % 60} sec` : `${m} min`;
+}

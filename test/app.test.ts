@@ -1,0 +1,87 @@
+// The actual desktop app: Electron, its bridge and the native terminal.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { cpSync, existsSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import type { ElectronApplication, Page } from 'playwright';
+import { claudePath, mockEnv, tempDir } from './support/claude-env.ts';
+import { startMock } from './support/mock-anthropic.mjs';
+import { agent, makeProject, title } from './support/scenario.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const electron: string | null = process.env.ELECTRON ?? await import('electron').then((m) => m.default as unknown as string, () => null);
+const launcher = await import('playwright').then((p) => p._electron, () => null);
+const skip = !electron || !existsSync(electron) ? 'Electron is not installed' : !launcher ? 'Playwright is not installed' : !claudePath ? 'Claude Code is not installed'
+  : !existsSync(path.join(root, 'dist/main.cjs')) ? 'Run npm run build first' : process.platform === 'linux' && !process.env.DISPLAY ? 'There is no display' : false;
+
+let mock: Awaited<ReturnType<typeof startMock>>;
+let app: ElectronApplication;
+let page: Page;
+let env: Record<string, string>;
+const copy = tempDir('app');
+const data = tempDir('userdata');
+const args = [copy, '--no-sandbox', `--user-data-dir=${data}`];
+
+before(async () => {
+  if (skip) return;
+  cpSync(path.join(root, 'dist'), path.join(copy, 'dist'), { recursive: true });
+  cpSync(path.join(root, 'package.json'), path.join(copy, 'package.json'));
+  symlinkSync(path.join(root, 'node_modules'), path.join(copy, 'node_modules'));
+  const project = makeProject(tempDir('proj'));
+  mock = await startMock(agent(project), { title });
+  env = { ...mockEnv(mock.url), DISPLAY: process.env.DISPLAY ?? '', XAUTHORITY: process.env.XAUTHORITY ?? '' } as Record<string, string>;
+  app = await launcher!.launch({ executablePath: electron!, args, env });
+  await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, project);
+  page = await app.firstWindow();
+});
+after(() => {
+  mock?.close();
+  try { execFileSync('pkill', ['-f', data]); } catch { /* Nothing left running. */ }
+});
+
+test('the app opens a project and gets a reply', { skip }, async () => {
+  await page.getByRole('button', { name: 'Choose a folder' }).click();
+  await page.getByText('What should we work on?').waitFor();
+  await page.getByRole('textbox', { name: 'Message' }).fill('Hello again');
+  await page.keyboard.press('Enter');
+  await page.getByRole('log').getByText('What would you like to change?').waitFor();
+  await page.getByRole('button', { name: 'Effort' }).waitFor();
+  await page.getByRole('heading', { name: 'A quick hello' }).waitFor();
+});
+
+test('you can type in the terminal straight away, and after clicking elsewhere and back', { skip }, async () => {
+  await page.getByRole('button', { name: 'Terminal' }).click();
+  await page.locator('.xterm-rows').getByText(/[$#%]/).first().waitFor();
+  await page.keyboard.type('echo first-$((40+2))\n');
+  await page.locator('.xterm-rows').getByText('first-42', { exact: true }).waitFor();
+  await page.getByRole('textbox', { name: 'Message' }).click();
+  await page.locator('.xterm').click();
+  await page.keyboard.type('echo second-$((40+3))\n');
+  await page.locator('.xterm-rows').getByText('second-43', { exact: true }).waitFor();
+});
+
+test('the preview screenshot button attaches a picture', { skip }, async () => {
+  await page.locator('.xterm').click();
+  await page.keyboard.type('PORT=48733 npm run dev\n');
+  await page.getByRole('button', { name: 'Preview' }).click();
+  await page.frameLocator('iframe').getByRole('heading', { name: 'Recipe Box' }).waitFor();
+  await page.getByRole('button', { name: 'Attach a screenshot' }).click();
+  await page.locator('.tray img').waitFor();
+});
+
+test('opening the same build again reuses the app; a newer build replaces it', { skip }, async () => {
+  const again = () => new Promise((done) => spawn(electron!, args, { env, stdio: 'ignore' }).on('exit', done));
+  await again();
+  assert.equal(app.windows().length, 1);
+  const pid = app.process().pid;
+  writeFileSync(path.join(copy, 'dist/build.txt'), 'something newer');
+  const closed = app.waitForEvent('close');
+  await again();
+  await closed;
+  const running = () => execFileSync('pgrep', ['-f', data], { encoding: 'utf8' }).split('\n').filter(Boolean).map(Number);
+  let found: number[] = [];
+  for (let i = 0; i < 40 && !found.length; i++) { await new Promise((r) => setTimeout(r, 250)); try { found = running().filter((p) => p !== pid); } catch { /* Between the two. */ } }
+  assert.ok(found.length, 'the new build is running');
+});

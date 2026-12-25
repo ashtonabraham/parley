@@ -1,0 +1,274 @@
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
+import { Icon, threadTime } from './bits.tsx';
+import { highlight, languageOf, Markdown } from './markdown.tsx';
+import { Dots } from './Sidebar.tsx';
+import { attempt, engine, openPanel, useStore } from './store.ts';
+
+// ── Shaping ──────────────────────────────────────────────────────────────────
+
+type Block = { type: 'item'; item: Exclude<Item, ToolItem>; tail: boolean } | { type: 'work'; id: string; tools: ToolItem[] } | { type: 'time'; id: string; at: number };
+
+/** Fold runs of tool calls into one strip, add time breaks, and decide which bubbles get tails. */
+export function arrange(items: Item[]): Block[] {
+  const out: Block[] = [];
+  let lastAt = 0;
+  for (const item of items) {
+    // Once settled, a request is told by its tool step instead.
+    if (item.kind === 'ask' && item.state !== 'pending') continue;
+    if (item.at - lastAt > 20 * 60_000 && item.kind === 'user') out.push({ type: 'time', id: `time-${item.id}`, at: item.at });
+    lastAt = item.at;
+    const prev = out.at(-1);
+    if (item.kind === 'tool') {
+      if (prev?.type === 'work') prev.tools.push(item); else out.push({ type: 'work', id: `work-${item.id}`, tools: [item] });
+      continue;
+    }
+    if (prev?.type === 'item' && prev.item.kind === item.kind) prev.tail = false;
+    out.push({ type: 'item', item, tail: true });
+  }
+  return out;
+}
+
+const NOUNS: Record<string, [string, string, string]> = {
+  Read: ['read', 'file', 'files'], Edit: ['edited', 'file', 'files'], MultiEdit: ['edited', 'file', 'files'], Write: ['wrote', 'file', 'files'],
+  Bash: ['ran', 'command', 'commands'], Grep: ['ran', 'search', 'searches'], Glob: ['ran', 'search', 'searches'], WebSearch: ['ran', 'web search', 'web searches'], WebFetch: ['opened', 'page', 'pages'],
+};
+/** "Read 3 files, edited 1 file and ran 2 commands" */
+export function summarise(tools: ToolItem[]): string {
+  const groups = new Map<string, { words: [string, string, string]; things: Set<string>; n: number }>();
+  for (const t of tools) {
+    const words = NOUNS[t.tool] ?? ['took', 'other step', 'other steps'];
+    const key = `${words[0]} ${words[1]}`;
+    const g = groups.get(key) ?? { words, things: new Set(), n: 0 };
+    g.n++;
+    g.things.add(t.detail);
+    groups.set(key, g);
+  }
+  const parts = [...groups.values()].map(({ words, things, n }) => { const c = words[1] === 'file' ? things.size : n; return `${words[0]} ${c} ${c === 1 ? words[1] : words[2]}`; });
+  const text = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]!;
+  return text[0]!.toUpperCase() + text.slice(1);
+}
+
+const DOING: Record<string, string> = { Read: 'Reading', Wrote: 'Writing', Edited: 'Editing', 'Searched for': 'Searching for', Opened: 'Opening', 'Searched the web for': 'Searching the web for', 'Handed off': 'Handing off' };
+/** Say "Editing" until it is true that it was edited. */
+const labelOf = (t: ToolItem): string => (t.state === 'done' ? t.label : DOING[t.label] ?? t.label);
+
+// ── Pieces ───────────────────────────────────────────────────────────────────
+
+const Step = memo(function Step({ tool, waiting }: { tool: ToolItem; waiting: boolean }) {
+  const [open, setOpen] = useState(false);
+  const body = (
+    <>
+      <span className={`mark ${waiting ? 'waiting' : tool.state}`} aria-hidden="true">{tool.state === 'done' && <Icon name="check" size={11} />}{(tool.state === 'failed' || tool.state === 'stopped') && <Icon name="close" size={11} />}</span>
+      <span className="step-label">{labelOf(tool)}</span>
+      {tool.detail && <code>{tool.detail.split('\n')[0]}</code>}
+      <span className="step-note">{waiting ? 'Waiting for you' : tool.state === 'failed' ? 'Failed' : tool.state === 'stopped' ? 'Not run' : ''}</span>
+    </>
+  );
+  if (!tool.output && !tool.detail.includes('\n')) return <li><div className="step">{body}</div></li>;
+  return (
+    <li>
+      <button type="button" className="step" aria-expanded={open} onClick={() => setOpen(!open)}>{body}<span className={`turn ${open ? 'open' : ''}`}><Icon name="chevron" size={11} /></span></button>
+      {open && <pre className="output">{tool.detail.includes('\n') ? `${tool.detail}\n\n` : ''}{tool.output || 'No output'}</pre>}
+    </li>
+  );
+});
+
+function Work({ tools, asking }: { tools: ToolItem[]; asking: Set<string> }) {
+  const [open, setOpen] = useState(false);
+  const now = tools.findLast((t) => t.state === 'running');
+  const failed = tools.filter((t) => t.state === 'failed').length;
+  if (tools.length === 1) return <ul className="work single"><Step tool={tools[0]!} waiting={asking.has(tools[0]!.id)} /></ul>;
+  return (
+    <div className="work">
+      <button type="button" className="work-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className={`mark ${now ? (asking.has(now.id) ? 'waiting' : 'running') : 'done'}`} aria-hidden="true">{!now && <Icon name="check" size={11} />}</span>
+        <span className="step-label">{now ? labelOf(now) : summarise(tools)}</span>
+        {now?.detail && <code>{now.detail.split('\n')[0]}</code>}
+        {!now && failed > 0 && <span className="step-note">{failed} failed</span>}
+        <span className={`turn ${open ? 'open' : ''}`}><Icon name="chevron" size={11} /></span>
+      </button>
+      {open && <ul>{tools.map((t) => <Step key={t.id} tool={t} waiting={asking.has(t.id)} />)}</ul>}
+    </div>
+  );
+}
+
+const Bubble = memo(function Bubble({ item, tail }: { item: UserItem; tail: boolean }) {
+  const images = item.attachments.filter((a) => a.thumb);
+  const files = item.attachments.filter((a) => !a.thumb);
+  return (
+    <div className={`mine trust-${item.trust}`}>
+      {images.map((a) => <img key={a.path} className="shot" src={a.thumb} alt={a.name} />)}
+      {files.map((a) => <div key={a.path} className="bubble file"><Icon name="file" /> {a.name}</div>)}
+      {item.text && <div className={`bubble ${tail ? 'tail' : ''}`}>{item.text}</div>}
+    </div>
+  );
+});
+
+function Edit({ item }: { item: AskItem }) {
+  const { before, after } = item.edit!;
+  const lang = languageOf(item.detail);
+  const lines = (text: string, type: 'add' | 'del') => (text ? text.replace(/\n$/, '').split('\n').slice(0, 400).map((l, i) => (
+    <div key={type + i} className={`line ${type}`}><span className="sign">{type === 'add' ? '+' : '−'}</span><code dangerouslySetInnerHTML={{ __html: highlight(l, lang) || ' ' }} /></div>
+  )) : null);
+  return <div className="diff ask-diff" tabIndex={0} aria-label="Proposed change">{lines(before, 'del')}{lines(after, 'add')}</div>;
+}
+
+function Card({ children, title }: { children: ReactNode; title: string }) {
+  return <section className="card" aria-label={title}>{children}</section>;
+}
+
+/** "No" with room to say what you want instead. */
+function Refuse({ id, askId, label = 'No' }: { id: string; askId: string; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const [why, setWhy] = useState('');
+  const say = () => void attempt(engine.answer(id, askId, { type: 'deny', reason: why.trim() || undefined }));
+  if (!open) return <button type="button" className="btn" onClick={() => setOpen(true)}>{label}</button>;
+  return (
+    <form className="refuse" onSubmit={(e) => { e.preventDefault(); say(); }}>
+      <input autoFocus value={why} placeholder="What should it do instead? (optional)" aria-label="What should it do instead?" onChange={(e) => setWhy(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }} />
+      <button type="submit" className="btn">Send no</button>
+    </form>
+  );
+}
+
+function Ask({ id, item }: { id: string; item: AskItem }) {
+  const answer = (type: 'allow' | 'always') => void attempt(engine.answer(id, item.id, { type }));
+  return (
+    <Card title={item.label}>
+      <h3>{item.label}</h3>
+      {item.detail && <pre className="ask-detail">{item.detail}</pre>}
+      {item.edit && <Edit item={item} />}
+      <div className="actions">
+        <button type="button" className="btn primary" data-allow onClick={() => answer('allow')}>Allow</button>
+        {item.always && <button type="button" className="btn" onClick={() => answer('always')}>{item.always}</button>}
+        <Refuse id={id} askId={item.id} />
+      </div>
+    </Card>
+  );
+}
+
+function Plan({ id, item }: { id: string; item: PlanItem }) {
+  return (
+    <Card title="Plan">
+      <Markdown text={item.plan || 'The plan is empty.'} />
+      {item.state === 'pending' ? (
+        <div className="actions">
+          <button type="button" className="btn primary" data-allow onClick={() => void attempt(engine.answer(id, item.id, { type: 'allow' }))}>Approve plan</button>
+          <Refuse id={id} askId={item.id} label="Change it" />
+        </div>
+      ) : <p className="settled">{item.state === 'allowed' ? 'You approved this plan' : item.state === 'denied' ? 'You asked for changes' : 'Not answered'}</p>}
+    </Card>
+  );
+}
+
+function Questions({ id, item }: { id: string; item: QuestionItem }) {
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [other, setOther] = useState<Record<string, string>>({});
+  if (item.state !== 'pending') {
+    return (
+      <>
+        <div className="theirs"><div className="bubble tail">{item.questions.map((q) => <p key={q.question}>{q.question}</p>)}</div></div>
+        {item.answers && <div className={`mine trust-${item.trust ?? 'ask'}`}><div className="bubble tail">{Object.values(item.answers).join('\n')}</div></div>}
+      </>
+    );
+  }
+  const answerFor = (q: string) => [...(picked[q] ?? []), other[q]?.trim()].filter(Boolean).join(', ');
+  const complete = item.questions.every((q) => answerFor(q.question));
+  const send = (answers: Record<string, string>) => void attempt(engine.answer(id, item.id, { type: 'answers', answers }));
+  const quick = item.questions.length === 1 && !item.questions[0]!.multiSelect; // One tap is enough.
+  const pick = (q: string, label: string, multi: boolean) => {
+    if (quick) return send({ [q]: label });
+    const now = picked[q] ?? [];
+    setPicked({ ...picked, [q]: multi ? (now.includes(label) ? now.filter((l) => l !== label) : [...now, label]) : [label] });
+  };
+  return (
+    <Card title="Question">
+      <form onSubmit={(e) => { e.preventDefault(); if (complete) send(Object.fromEntries(item.questions.map((q) => [q.question, answerFor(q.question)]))); }}>
+        {item.questions.map((q) => (
+          <fieldset key={q.question}>
+            <legend>{q.question}</legend>
+            {q.options.map((o) => (
+              <button key={o.label} type="button" className="option" aria-pressed={(picked[q.question] ?? []).includes(o.label)} onClick={() => pick(q.question, o.label, q.multiSelect)}><b>{o.label}</b>{o.description && <small>{o.description}</small>}</button>
+            ))}
+            <input value={other[q.question] ?? ''} placeholder="Something else…" aria-label={`Another answer to: ${q.question}`} onChange={(e) => setOther({ ...other, [q.question]: e.currentTarget.value })} />
+          </fieldset>
+        ))}
+        {(!quick || complete) && <div className="actions"><button type="submit" className="btn primary" disabled={!complete}>Send answer{item.questions.length > 1 ? 's' : ''}</button></div>}
+      </form>
+    </Card>
+  );
+}
+
+function View({ id, item, tail }: { id: string; item: Exclude<Item, ToolItem>; tail: boolean }) {
+  switch (item.kind) {
+    case 'user': return <Bubble item={item} tail={tail} />;
+    case 'agent': return <div className="theirs"><div className={`bubble ${tail ? 'tail' : ''}`}><Markdown text={item.text} /></div></div>;
+    case 'ask': return <Ask id={id} item={item} />;
+    case 'plan': return <Plan id={id} item={item} />;
+    case 'question': return <Questions id={id} item={item} />;
+    case 'note': return (
+      <p className={`note ${item.tone}`}>{item.text}
+        {item.action === 'sign-in' && <button type="button" className="btn" onClick={() => { openPanel('terminal'); void attempt(engine.termOpen(id, 80, 24).then(() => engine.termInput(id, 'claude auth login\r'))); }}>Sign in</button>}
+      </p>
+    );
+  }
+}
+
+// ── The thread ───────────────────────────────────────────────────────────────
+
+const NONE: Item[] = [];
+
+export function Thread({ conversation: c }: { conversation: Conversation }) {
+  const items = useStore((s) => s.items[c.id]) ?? NONE;
+  const blocks = useMemo(() => arrange(items), [items]);
+  const asking = useMemo(() => new Set(items.flatMap((i) => (i.kind === 'ask' && i.state === 'pending' ? [i.id.replace(/^ask-/, '')] : []))), [items]);
+  const box = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const [away, setAway] = useState(false);
+
+  // Follow new messages only while you are at the bottom. Reading back is never interrupted.
+  const lastTop = useRef(0);
+  const toEnd = () => { const el = box.current; if (el) { el.scrollTop = el.scrollHeight; lastTop.current = el.scrollTop; } };
+  const follow = () => {
+    // New text can land after you scroll up but before the scroll event does, so check where we really are.
+    const el = box.current!;
+    if (el.scrollTop < lastTop.current - 4 && el.scrollHeight - el.scrollTop - el.clientHeight > 60) pinned.current = false;
+    if (pinned.current) toEnd();
+  };
+  useLayoutEffect(() => { if (items.at(-1)?.kind === 'user') { pinned.current = true; toEnd(); } else follow(); }, [items, c.status]);
+  useLayoutEffect(() => { pinned.current = true; setAway(false); toEnd(); }, [c.id]);
+  useEffect(() => {
+    const watch = new ResizeObserver(follow);
+    watch.observe(box.current!);
+    watch.observe(box.current!.firstElementChild!); // Images take up room only once they've loaded.
+    return () => watch.disconnect();
+  }, []);
+
+  const last = items.at(-1);
+  const typing = c.status === 'working' && !(last?.kind === 'agent' && last.streaming) && !(last?.kind === 'tool' && last.state === 'running');
+
+  return (
+    <div className="thread-wrap">
+      <div className="thread" ref={box} tabIndex={-1} role="log" aria-live="off" aria-label="Messages"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) { pinned.current = true; lastTop.current = el.scrollTop; }
+          else if (el.scrollTop < lastTop.current - 4) pinned.current = false; // You moved, rather than the text growing.
+          setAway(!pinned.current);
+        }}>
+        <div className="thread-inner">
+          {!items.length && <div className="hello"><h2>What should we work on?</h2><p>Your messages go to Claude Code, working in <code>{c.cwd}</code>. Drop in files or paste a screenshot any time.</p></div>}
+          {blocks.map((b) => {
+            if (b.type === 'time') { const t = threadTime(b.at); return <p key={b.id} className="time"><b>{t.day}</b> {t.time}</p>; }
+            if (b.type === 'work') return <Work key={b.id} tools={b.tools} asking={asking} />;
+            return <View key={b.item.id} id={c.id} item={b.item} tail={b.tail} />;
+          })}
+          {typing && <div className="theirs"><div className="bubble tail typing"><Dots /></div></div>}
+        </div>
+      </div>
+      {away && <button type="button" className="to-end" aria-label="Jump to latest" title="Jump to latest" onClick={() => { pinned.current = true; toEnd(); }}><Icon name="down" size={18} /></button>}
+      <p className="sr-only" role="status">{c.status === 'working' ? 'Working' : c.status === 'needs-you' ? 'Needs your answer' : last?.kind === 'note' ? last.text : ''}</p>
+    </div>
+  );
+}

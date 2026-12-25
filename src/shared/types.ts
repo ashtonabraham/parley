@@ -1,0 +1,171 @@
+// The contract between the engine (src/core) and the interface (src/ui).
+// Everything here must survive structured cloning and JSON.
+
+/** How much the agent may do without asking. Drives the color of your bubbles. */
+export type Trust = 'ask' | 'edits' | 'plan';
+
+/** How hard the model thinks. 'default' leaves it to Claude Code. */
+export type Effort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export type Status = 'idle' | 'working' | 'needs-you';
+
+export interface Conversation {
+  id: string;
+  title: string;
+  /** True once the person has renamed it; stops automatic titling. */
+  titled: boolean;
+  /** How many messages you had sent when it was last named automatically. */
+  namedAt?: number;
+  cwd: string;
+  trust: Trust;
+  model: string;
+  effort: Effort;
+  /** Claude Code's own session id, used to resume after a restart. */
+  sessionId?: string;
+  createdAt: number;
+  updatedAt: number;
+  preview: string;
+  unread: boolean;
+  status: Status;
+}
+
+export interface Attachment {
+  name: string;
+  path: string;
+  mime: string;
+  /** Small data URL for images, shown in the thread. */
+  thumb?: string;
+}
+
+/** An attachment on its way in. Pasted data has no path yet. */
+export interface Upload {
+  name: string;
+  mime: string;
+  path?: string;
+  /** Base64, without the data: prefix. */
+  data?: string;
+  thumb?: string;
+}
+
+export interface UserItem { kind: 'user'; id: string; at: number; text: string; attachments: Attachment[]; trust: Trust }
+export interface AgentItem { kind: 'agent'; id: string; at: number; text: string; streaming?: boolean }
+export interface ToolItem {
+  kind: 'tool'; id: string; at: number;
+  tool: string;
+  /** Plain-language summary, e.g. "Edited src/app.ts". */
+  label: string;
+  /** What it acted on: a command, a path, a query. */
+  detail: string;
+  state: 'running' | 'done' | 'failed' | 'stopped';
+  output?: string;
+}
+export type AskState = 'pending' | 'allowed' | 'always' | 'denied' | 'cancelled';
+export interface AskItem {
+  kind: 'ask'; id: string; at: number;
+  tool: string;
+  label: string;
+  detail: string;
+  /** Before/after text for edits, so you can judge the change in place. */
+  edit?: { before: string; after: string };
+  /** Label for the "always" button, when Claude Code offers one. */
+  always?: string;
+  state: AskState;
+}
+export interface PlanItem { kind: 'plan'; id: string; at: number; plan: string; state: AskState }
+export interface Question { question: string; header: string; multiSelect: boolean; options: { label: string; description?: string }[] }
+export interface QuestionItem { kind: 'question'; id: string; at: number; questions: Question[]; answers?: Record<string, string>; trust?: Trust; state: AskState }
+export interface NoteItem { kind: 'note'; id: string; at: number; text: string; tone: 'quiet' | 'problem'; action?: 'sign-in' }
+
+export type Item = UserItem | AgentItem | ToolItem | AskItem | PlanItem | QuestionItem | NoteItem;
+
+export type Decision =
+  | { type: 'allow' }
+  | { type: 'always' }
+  | { type: 'deny'; reason?: string }
+  | { type: 'answers'; answers: Record<string, string> };
+
+export interface SlashCommand { name: string; description: string }
+export interface ModelOption { value: string; name: string; description: string; efforts: Effort[] }
+
+// ── Code changes ─────────────────────────────────────────────────────────────
+
+export interface DiffLine { type: 'add' | 'del' | 'same'; text: string; oldNo?: number; newNo?: number }
+export interface Hunk { header: string; lines: DiffLine[] }
+export interface FileChange {
+  path: string;
+  oldPath?: string;
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  added: number;
+  removed: number;
+  binary: boolean;
+  /** Set when the diff was too large to show. */
+  truncated: boolean;
+  hunks: Hunk[];
+}
+export interface Changes { repo: boolean; branch?: string; files: FileChange[]; more: number }
+
+// ── Engine → interface ───────────────────────────────────────────────────────
+
+export type EngineEvent =
+  | { type: 'conversation'; conversation: Conversation }
+  | { type: 'removed'; id: string }
+  | { type: 'item'; conversationId: string; item: Item }
+  | { type: 'delta'; conversationId: string; itemId: string; text: string }
+  | { type: 'files-touched'; conversationId: string }
+  | { type: 'server-found'; conversationId: string; url: string }
+  | { type: 'term-data'; conversationId: string; data: string; end: number }
+  | { type: 'term-exit'; conversationId: string }
+  | { type: 'agent-info'; commands: SlashCommand[]; models: ModelOption[] };
+
+/**
+ * What a terminal has printed so far. `end` counts every character ever printed,
+ * so output that arrives while this is in flight is neither lost nor shown twice.
+ */
+export interface TermHistory { text: string; end: number }
+
+export interface Health { claude: { path: string; version: string } | null; platform: string }
+
+// ── Interface → engine ───────────────────────────────────────────────────────
+
+export interface Engine {
+  health(): Promise<Health>;
+  list(): Promise<Conversation[]>;
+  items(id: string): Promise<Item[]>;
+  create(cwd: string): Promise<Conversation>;
+  remove(id: string): Promise<void>;
+  rename(id: string, title: string): Promise<void>;
+  markRead(id: string): Promise<void>;
+  send(id: string, text: string, uploads: Upload[]): Promise<void>;
+  stop(id: string): Promise<void>;
+  answer(id: string, askId: string, decision: Decision): Promise<void>;
+  setTrust(id: string, trust: Trust): Promise<void>;
+  setModel(id: string, model: string): Promise<void>;
+  setEffort(id: string, effort: Effort): Promise<void>;
+  agentInfo(): Promise<{ commands: SlashCommand[]; models: ModelOption[] }>;
+  findFiles(id: string, query: string): Promise<string[]>;
+  changes(id: string): Promise<Changes>;
+  startTracking(id: string): Promise<void>;
+  discard(id: string, path: string): Promise<void>;
+  commit(id: string, message: string, paths: string[]): Promise<void>;
+  termOpen(id: string, cols: number, rows: number): Promise<TermHistory>;
+  termInput(id: string, data: string): Promise<void>;
+  termResize(id: string, cols: number, rows: number): Promise<void>;
+}
+
+export const ENGINE_METHODS = [
+  'health', 'list', 'items', 'create', 'remove', 'rename', 'markRead', 'send', 'stop', 'answer',
+  'setTrust', 'setModel', 'setEffort', 'agentInfo', 'findFiles', 'changes', 'startTracking', 'discard', 'commit',
+  'termOpen', 'termInput', 'termResize',
+] as const satisfies readonly (keyof Engine)[];
+
+/** Things only the desktop shell can do. */
+export interface Shell {
+  pickFolder(): Promise<string | null>;
+  openExternal(url: string): Promise<void>;
+  /** Photograph part of the window. Null where unsupported. */
+  capture(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;
+  pathForFile(file: File): string;
+  canCapture: boolean;
+}
+
+export interface Bridge { engine: Engine; shell: Shell; onEvent(fn: (e: EngineEvent) => void): () => void }
