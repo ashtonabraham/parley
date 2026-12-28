@@ -391,6 +391,22 @@ test('all three panels at once: stacked, side by side when there is room, withou
   assert.equal(await page.locator('.inspector').count(), 0);
 });
 
+test('every menu opens inside the window, even at its smallest', { skip }, async () => {
+  const seen: string[] = [];
+  for (const size of [{ width: 720, height: 480 }, { width: 1320, height: 840 }]) {
+    await page.setViewportSize(size);
+    for (const trigger of await page.locator('main [aria-haspopup=menu], .sidebar-top [aria-haspopup=menu]').all()) {
+      const name = (await trigger.getAttribute('aria-label'))!;
+      await trigger.click();
+      const box = (await page.getByRole('menu').boundingBox())!;
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `${name} is cut off at ${size.width} wide`);
+      seen.push(name);
+      await page.keyboard.press('Escape');
+    }
+  }
+  assert.ok(seen.includes('New conversation') && seen.includes('Model'));
+});
+
 test('everything clickable shows the pointing hand', { skip }, async () => {
   for (const name of [/^Changes/, /^Preview/]) {
     await page.getByRole('button', { name }).click();

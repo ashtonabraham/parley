@@ -9,7 +9,7 @@ export function NewButton({ children, className, label = 'New conversation' }: {
     .map((cwd) => ({ value: cwd, label: projectName(cwd), about: cwd, lead: <Avatar cwd={cwd} size={26} /> })), [conversations]);
   if (!recent.length) return <button type="button" className={className} aria-label={label} title={label} onClick={() => void newConversation()}>{children}</button>;
   return (
-    <Menu label={label} className={className} align="end" options={[...recent, { value: '', label: 'Choose another folder…', lead: <span className="menu-icon"><Icon name="folder" /></span> }]}
+    <Menu label={label} className={className} options={[...recent, { value: '', label: 'Choose another folder…', lead: <span className="menu-icon"><Icon name="folder" /></span> }]}
       onPick={(cwd) => void newConversation(cwd || undefined)}>{children}</Menu>
   );
 }
