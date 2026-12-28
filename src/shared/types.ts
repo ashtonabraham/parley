@@ -167,6 +167,10 @@ export const ENGINE_METHODS = [
   'termList', 'termNew', 'termOpen', 'termInput', 'termResize', 'termClose',
 ] as const satisfies readonly (keyof Engine)[];
 
+/** Light, dark, or whatever the Mac is set to. */
+export type Theme = 'system' | 'light' | 'dark';
+export const THEMES: readonly Theme[] = ['system', 'light', 'dark'];
+
 /** Things only the desktop shell can do. */
 export interface Shell {
   pickFolder(): Promise<string | null>;
@@ -174,6 +178,9 @@ export interface Shell {
   /** Photograph part of the window. Null where unsupported. */
   capture(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;
   pathForFile(file: File): string;
+  /** Null where it can't be chosen. */
+  theme(): Promise<Theme | null>;
+  setTheme(theme: Theme): Promise<void>;
   canCapture: boolean;
 }
 
