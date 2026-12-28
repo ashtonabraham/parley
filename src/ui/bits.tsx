@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Effort, Trust } from '../shared/types.ts';
-import { dotPattern } from './pattern.ts';
+import { FAR, hueOf, NEAR } from './globe.ts';
 
 const PATHS = {
   newProject: 'M9.4 6H8.6L6.9 4H3.7A1.7 1.7 0 0 0 2 5.7v9.1a1.7 1.7 0 0 0 1.7 1.7h11a1.7 1.7 0 0 0 1.7-1.7v-3M14.5 9.9a4.4 4.4 0 1 0 0-8.8 4.4 4.4 0 0 0 0 8.8ZM14.5 3.5v4M12.5 5.5h4',
@@ -147,12 +147,23 @@ export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: 
 
 export const projectName = (cwd: string): string => cwd.split('/').filter(Boolean).at(-1) ?? cwd;
 
-/** A conversation's own dots. They ripple from corner to corner while Claude works. */
-export function Pattern({ id, working }: { id: string; working: boolean }) {
-  const { hue, big } = dotPattern(id);
+const stillness = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+/** A conversation's globe. While Claude works it turns, and a soft flash passes across it. */
+export function Globe({ id, working }: { id: string; working: boolean }) {
+  const far = useRef<SVGPathElement>(null);
+  const near = useRef<SVGPathElement>(null);
+  useEffect(() => {
+    if (!working || stillness.matches) return;
+    const turning = ([[far, FAR], [near, NEAR]] as const).map(([path, { spin }]) => path.current!.animate(spin.map((d) => ({ d: `path("${d}")` })), { duration: 1400, iterations: Infinity }));
+    // Finish the turn it's on, so it comes to rest instead of jumping back.
+    return () => { for (const t of turning) t.effect!.updateTiming({ iterations: Number(t.effect!.getComputedTiming().currentIteration) + 1 }); };
+  }, [working]);
   return (
-    <svg className={`pattern ${working ? 'working' : ''}`} width={32} height={32} viewBox="0 0 40 40" style={{ ['--hue' as string]: hue }} aria-hidden="true">
-      {Array.from({ length: 16 }, (_, i) => { const x = i % 4, y = Math.floor(i / 4); return <circle key={i} cx={5 + x * 10} cy={5 + y * 10} r={big.has(i) ? 4.3 : 1.8} style={{ animationDelay: `${(x + y) * 0.12}s` }} />; })}
+    <svg className={`globe ${working ? 'working' : ''}`} width={36} height={36} viewBox="0 0 40 40" style={{ ['--hue' as string]: hueOf(id) }} aria-hidden="true">
+      <g className="far"><path d={FAR.parallels} /><path ref={far} d={FAR.spin[0]} /></g>
+      <path d={NEAR.parallels} /><path ref={near} d={NEAR.spin[0]} />
+      <circle cx={20} cy={20} r={17.6} />
     </svg>
   );
 }

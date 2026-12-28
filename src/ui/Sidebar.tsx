@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Conversation } from '../shared/types.ts';
-import { ContextMenu, Icon, listTime, Menu, Pattern, projectName, RenameField, type MenuOption } from './bits.tsx';
+import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, type MenuOption } from './bits.tsx';
 import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
 
 export function NewButton({ children, className, label = 'New conversation' }: { children: React.ReactNode; className: string; label?: string }) {
@@ -33,7 +33,7 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
     <li className={`row trust-${c.trust} ${selected ? 'selected' : ''} ${menu ? 'menu-open' : ''}`} onContextMenu={(e) => { if (editing) return; e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
       <button type="button" className="row-main" aria-current={selected ? 'true' : undefined} onClick={() => void select(c.id)} onDoubleClick={() => setEditing(true)}>
         <span className={`dot ${c.status === 'needs-you' ? 'needs' : c.unread && !selected ? 'unread' : ''}`} />
-        <Pattern id={c.id} working={c.status === 'working'} />
+        <Globe id={c.id} working={c.status === 'working'} />
         <span className="row-text">
           <span className="row-top">
             {editing ? <RenameField title={c.title} onDone={save} />

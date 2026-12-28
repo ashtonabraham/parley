@@ -38,7 +38,7 @@ Details that shaped it:
 
 **The color theme stands in for blue, and only blue.** `--accent` is the color of "Ask first", the usual mode. Green and violet keep meaning "Edit freely" and "Plan only", so they aren't offered as themes.
 
-**A conversation's dots come from its id.** `dotPattern` turns the id into one of about 90,000 patterns and colors, so there is nothing to save, and an icon never changes when a conversation is renamed.
+**A conversation's globe is worked out, not drawn.** `globe.ts` places its lines on a tilted sphere and hands the browser one gap's worth of turning, which it repeats. The color comes from the conversation's id, so there is nothing to save, and it never changes when a conversation is renamed. With Reduce Motion on, the globe stays still and only the flash remains, slowed down.
 
 **Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed. Terminals work the same way: they share one space with one or two on show, and the hidden ones keep the size they'd be shown at, so switching never disturbs a running program. The tabs and the split button only appear once there are two.
 

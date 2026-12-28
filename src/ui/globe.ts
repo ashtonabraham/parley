@@ -1,0 +1,43 @@
+// A wire globe, tipped towards you, drawn as paths in a 40 by 40 box.
+const RADIUS = 17.6;
+const TILT = Math.PI / 8;
+const SPACING = Math.PI / 4;
+const POLE = Math.PI / 2;
+
+function point(lat: number, lon: number): string {
+  const x = Math.cos(lat) * Math.sin(lon);
+  const y = Math.sin(lat) * Math.cos(TILT) - Math.cos(lat) * Math.cos(lon) * Math.sin(TILT);
+  return `${(20 + x * RADIUS).toFixed(2)} ${(20 - y * RADIUS).toFixed(2)}`;
+}
+const line = (steps: number, at: (t: number) => string): string => `M${Array.from({ length: steps + 1 }, (_, i) => at(i / steps)).join('L')}`;
+const between = (a: number, b: number, t: number): number => a + (b - a) * t;
+
+/** The lines from pole to pole. Each passes out of sight at one latitude, so it has one near part and one far part. */
+function meridians(turn: number, near: boolean): string {
+  return Array.from({ length: 8 }, (_, i) => {
+    const lon = (i + 0.5 + turn) * SPACING;
+    const edge = Math.atan(-Math.cos(lon) / Math.tan(TILT));
+    return line(9, (t) => point(near ? between(edge, POLE, t) : between(-POLE, edge, t), lon));
+  }).join('');
+}
+function parallels(near: boolean): string {
+  return [POLE / 2, 0, -POLE / 2].map((lat) => {
+    const edge = Math.acos(-Math.tan(lat) * Math.tan(TILT));
+    return line(24, (t) => point(lat, near ? between(-edge, edge, t) : between(edge, 2 * Math.PI - edge, t)));
+  }).join('');
+}
+
+/** Turning by one gap between lines ends on the same picture it began with, so this repeats without a seam. */
+const spin = (near: boolean): string[] => Array.from({ length: 13 }, (_, i) => meridians(i / 12, near));
+
+export const NEAR = { parallels: parallels(true), spin: spin(true) };
+export const FAR = { parallels: parallels(false), spin: spin(false) };
+
+/** A conversation's color. It comes from the id alone, so it never changes and there is nothing to save. */
+export function hueOf(id: string): number {
+  let h = 2166136261;
+  for (const c of id) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  h = Math.imul(h ^ (h >>> 15), 2246822507);
+  h ^= h >>> 13;
+  return ((h >>> 0) % 12) * 30 + 15;
+}

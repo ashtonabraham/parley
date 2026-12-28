@@ -133,10 +133,13 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .dot.unread { background: var(--tint); }
 .dot.needs { background: var(--amber); }
-.pattern { flex: none; fill: oklch(0.6 0.17 var(--hue)); }
-@media (prefers-color-scheme: dark) { .pattern { fill: oklch(0.74 0.15 var(--hue)); } }
-.pattern.working circle { animation: ripple 1.4s infinite ease-in-out; }
-@keyframes ripple { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.globe { flex: none; fill: none; stroke: oklch(0.6 0.17 var(--hue)); stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+@media (prefers-color-scheme: dark) { .globe { stroke: oklch(0.74 0.15 var(--hue)); } }
+.globe circle { stroke-width: 2; }
+.globe .far { opacity: 0.45; stroke-width: 1; stroke-dasharray: 1.4 3.2; }
+/* The flash is a wave of see-through, drifting from the top left corner to the bottom right. One drift is one whole wave, so it repeats without a seam. */
+.globe.working { mask: linear-gradient(135deg, #000, rgb(0 0 0 / 0.3) 25%, #000 50%, rgb(0 0 0 / 0.3) 75%, #000) 0 0 / 128px 128px; animation: flash 1.4s infinite linear; }
+@keyframes flash { to { mask-position: 64px 64px; } }
 .row-text { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .row-top { display: flex; gap: 8px; align-items: baseline; }
 .row-top b, .row-top input { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -149,7 +152,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .row.selected, .row.selected:hover { background: var(--tint); color: #fff; }
 .row.selected :is(time, .row-project, .row-preview, .row-preview em) { color: #fff; opacity: 0.88; }
 .row.selected .dot.needs { background: #fff; }
-.row.selected .pattern { fill: #fff; }
+.row.selected .globe { stroke: #fff; }
 /* The dots take the time's place while you point at a conversation, so the list stays calm. */
 .row-more { position: absolute; right: 7px; top: 7px; display: grid; place-items: center; width: 26px; height: 21px; border-radius: 6px; opacity: 0; color: var(--ink-2); }
 .row.selected .row-more { color: #fff; opacity: 0; }

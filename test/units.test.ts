@@ -9,7 +9,7 @@ import { describeAlways, describeTool, shortPath, titleFrom } from '../src/core/
 import { Store } from '../src/core/store.ts';
 import { findServer, findShells, Terminals, type SpawnPty } from '../src/core/terminal.ts';
 import type { Conversation, EngineEvent } from '../src/shared/types.ts';
-import { dotPattern } from '../src/ui/pattern.ts';
+import { FAR, hueOf, NEAR } from '../src/ui/globe.ts';
 import { tempDir } from './support/claude-env.ts';
 
 function fakeTerminals() {
@@ -124,11 +124,16 @@ test('attachment names cannot escape their folder', async () => {
   assert.throws(() => store.saveItems('../x', () => []));
 });
 
-test('each conversation keeps its own dots, and hardly any two look the same', () => {
-  const look = (id: string) => { const { hue, big } = dotPattern(id); assert.equal(big.size, 7); return `${hue}:${[...big].sort((a, b) => a - b)}`; };
+test('a globe keeps its color, every color gets used, and it turns without a seam', () => {
   const ids = Array.from({ length: 300 }, (_, i) => createHash('sha1').update(String(i)).digest('hex'));
-  const looks = ids.map(look);
-  assert.deepEqual(ids.map(look), looks);
-  assert.ok(new Set(looks).size >= 298);
-  assert.equal(new Set(looks.map((l) => l.split(':')[0])).size, 8);
+  const hues = ids.map(hueOf);
+  assert.deepEqual(ids.map(hueOf), hues);
+  assert.equal(new Set(hues).size, 12);
+  for (const { spin } of [NEAR, FAR]) {
+    const lines = (d: string) => d.split('M').filter(Boolean).sort();
+    assert.deepEqual(lines(spin.at(-1)!), lines(spin[0]!));
+    assert.notDeepEqual(lines(spin[6]!), lines(spin[0]!));
+    // The browser can only blend one shape into the next if they have the same points.
+    assert.equal(new Set(spin.map((d) => d.replace(/[\d.]+/g, ''))).size, 1);
+  }
 });
