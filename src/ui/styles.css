@@ -110,7 +110,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .search button { position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; transform: translateX(calc(100cqw - 30px)); transition: transform var(--glide); }
 .search.open button { transform: none; }
 .search:not(.open):hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 12%, transparent); }
-.search::after { content: ''; position: absolute; inset: 0; border-radius: 15px; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tint) 65%, transparent); pointer-events: none; opacity: 0; transition: opacity 0.1s; }
+/* This ring covers the whole field. Left to inherit "drag", it would turn every click there into moving the window. */
+.search::after { content: ''; -webkit-app-region: initial; position: absolute; inset: 0; border-radius: 15px; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tint) 65%, transparent); pointer-events: none; opacity: 0; transition: opacity 0.1s; }
 .search.open::after { opacity: 1; transition: opacity 0.18s 0.22s; }
 .search button:focus-visible { outline-offset: -3px; }
 .search input { position: absolute; inset: 0; width: 100%; padding: 0 12px 0 30px; color: var(--ink); opacity: 0; visibility: hidden; transform: translateX(calc(100cqw - 30px)); transition: transform var(--glide), opacity 0.14s, visibility 0s 0.14s; }

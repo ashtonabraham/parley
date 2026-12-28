@@ -74,6 +74,32 @@ test('a second terminal can use the other shell, next to the first', { skip }, a
   await front.locator('.xterm-rows').getByText('second-43', { exact: true }).waitFor();
 });
 
+test('no button in the title bar is lost to moving the window', { skip }, async () => {
+  await page.getByRole('button', { name: 'New terminal' }).click();
+  await page.getByRole('menuitem', { name: 'zsh' }).click();
+  await page.getByRole('button', { name: 'zsh', exact: true }).waitFor();
+  // The window takes these clicks before the page sees them, which Playwright's clicks skip. So work out
+  // what it would do: every box is marked drag, no-drag or neither, and where they overlap the last one wins.
+  const { checked, lost } = await page.evaluate(() => {
+    const boxes: { r: DOMRect; drag: boolean }[] = [];
+    const add = (el: Element, pseudo?: string) => {
+      const css = getComputedStyle(el, pseudo);
+      const region = css.getPropertyValue('-webkit-app-region');
+      if (css.visibility === 'visible' && region !== 'none' && (!pseudo || css.content !== 'none')) boxes.push({ r: el.getBoundingClientRect(), drag: region === 'drag' });
+    };
+    const walk = (el: Element) => { add(el); add(el, '::before'); for (const child of el.children) walk(child); add(el, '::after'); };
+    const bars = [...document.querySelectorAll('.drag')];
+    bars.forEach(walk);
+    const buttons = bars.flatMap((bar) => [...bar.querySelectorAll('button')]);
+    const taken = (b: Element) => { const r = b.getBoundingClientRect(); const [x, y] = [r.x + r.width / 2, r.y + r.height / 2]; return boxes.findLast((o) => x > o.r.left && x < o.r.right && y > o.r.top && y < o.r.bottom)?.drag; };
+    const name = (b: Element) => b.getAttribute('aria-label') ?? b.textContent;
+    return { checked: buttons.map(name), lost: buttons.filter(taken).map(name) };
+  });
+  for (const name of ['Search', 'New conversation', 'Terminal', 'zsh', 'Show two at once', 'Close Terminal']) assert.ok(checked.includes(name), `${name} is in a title bar`);
+  assert.deepEqual(lost, []);
+  await page.getByRole('button', { name: 'Close zsh' }).click();
+});
+
 test('the preview screenshot button attaches a picture', { skip }, async () => {
   await page.locator('.xterm').click();
   await page.keyboard.type('PORT=48733 npm run dev\n');
