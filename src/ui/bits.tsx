@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Effort, Trust } from '../shared/types.ts';
+import { dotPattern } from './pattern.ts';
 
 const PATHS = {
   newProject: 'M9.4 6H8.6L6.9 4H3.7A1.7 1.7 0 0 0 2 5.7v9.1a1.7 1.7 0 0 0 1.7 1.7h11a1.7 1.7 0 0 0 1.7-1.7v-3M14.5 9.9a4.4 4.4 0 1 0 0-8.8 4.4 4.4 0 0 0 0 8.8ZM14.5 3.5v4M12.5 5.5h4',
@@ -146,14 +147,14 @@ export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: 
 
 export const projectName = (cwd: string): string => cwd.split('/').filter(Boolean).at(-1) ?? cwd;
 
-const HUES = [212, 262, 330, 12, 36, 150, 186];
-export function Avatar({ cwd, size = 40 }: { cwd: string; size?: number }) {
-  const name = projectName(cwd);
-  let hash = 0;
-  for (const c of cwd) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
-  const words = name.split(/[^a-zA-Z0-9]+/).filter(Boolean);
-  const initials = ((words[0]?.[0] ?? '?') + (words[1]?.[0] ?? '')).toUpperCase();
-  return <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.4, ['--hue' as string]: HUES[hash % HUES.length] }} aria-hidden="true">{initials}</span>;
+/** A conversation's own dots. They ripple from corner to corner while Claude works. */
+export function Pattern({ id, working }: { id: string; working: boolean }) {
+  const { hue, big } = dotPattern(id);
+  return (
+    <svg className={`pattern ${working ? 'working' : ''}`} width={32} height={32} viewBox="0 0 40 40" style={{ ['--hue' as string]: hue }} aria-hidden="true">
+      {Array.from({ length: 16 }, (_, i) => { const x = i % 4, y = Math.floor(i / 4); return <circle key={i} cx={5 + x * 10} cy={5 + y * 10} r={big.has(i) ? 4.3 : 1.8} style={{ animationDelay: `${(x + y) * 0.12}s` }} />; })}
+    </svg>
+  );
 }
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();

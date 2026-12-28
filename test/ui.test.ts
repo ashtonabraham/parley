@@ -265,15 +265,19 @@ test('replies cannot run code in the app', { skip }, async () => {
   await idle();
 });
 
-test('reading back is not interrupted by new text; stop works', { skip }, async () => {
+test('reading back is not interrupted by new text; the dots ripple until you stop it', { skip }, async () => {
   await say('tell me a long story');
   await page.getByText('Paragraph 30.').waitFor();
   await page.locator('.thread').evaluate((el) => { el.scrollTop = 0; });
   await page.getByRole('button', { name: 'Jump to latest' }).waitFor();
   await page.waitForTimeout(150);
   assert.equal(await page.locator('.thread').evaluate((el) => el.scrollTop), 0);
+  const ripple = () => page.locator('.row.selected .pattern circle').first().evaluate((e) => getComputedStyle(e).animationName);
+  assert.equal(await ripple(), 'ripple');
   await page.getByRole('button', { name: 'Stop' }).click();
   await page.getByText('Stopped', { exact: true }).first().waitFor();
+  await idle();
+  assert.equal(await ripple(), 'none');
 });
 
 test('effort can be picked', { skip }, async () => {

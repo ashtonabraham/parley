@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -8,6 +9,7 @@ import { describeAlways, describeTool, shortPath, titleFrom } from '../src/core/
 import { Store } from '../src/core/store.ts';
 import { findServer, findShells, Terminals, type SpawnPty } from '../src/core/terminal.ts';
 import type { Conversation, EngineEvent } from '../src/shared/types.ts';
+import { dotPattern } from '../src/ui/pattern.ts';
 import { tempDir } from './support/claude-env.ts';
 
 function fakeTerminals() {
@@ -120,4 +122,13 @@ test('attachment names cannot escape their folder', async () => {
   const file = await store.addAttachment('abc', '../../evil.sh', Buffer.from('x'));
   assert.equal(path.dirname(file), path.join(store.attachments, 'abc'));
   assert.throws(() => store.saveItems('../x', () => []));
+});
+
+test('each conversation keeps its own dots, and hardly any two look the same', () => {
+  const look = (id: string) => { const { hue, big } = dotPattern(id); assert.equal(big.size, 7); return `${hue}:${[...big].sort((a, b) => a - b)}`; };
+  const ids = Array.from({ length: 300 }, (_, i) => createHash('sha1').update(String(i)).digest('hex'));
+  const looks = ids.map(look);
+  assert.deepEqual(ids.map(look), looks);
+  assert.ok(new Set(looks).size >= 298);
+  assert.equal(new Set(looks.map((l) => l.split(':')[0])).size, 8);
 });

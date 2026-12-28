@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Conversation } from '../shared/types.ts';
-import { Avatar, ContextMenu, Icon, listTime, Menu, projectName, RenameField, type MenuOption } from './bits.tsx';
+import { ContextMenu, Icon, listTime, Menu, Pattern, projectName, RenameField, type MenuOption } from './bits.tsx';
 import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
 
 export function NewButton({ children, className, label = 'New conversation' }: { children: React.ReactNode; className: string; label?: string }) {
   const conversations = useStore((s) => s.conversations);
   const recent = useMemo<MenuOption[]>(() => [...new Set(conversations.map((c) => c.cwd))].slice(0, 6)
-    .map((cwd) => ({ value: cwd, label: projectName(cwd), about: cwd, lead: <Avatar cwd={cwd} size={26} /> })), [conversations]);
+    .map((cwd) => ({ value: cwd, label: projectName(cwd), about: cwd, lead: <span className="menu-icon"><Icon name="folder" /></span> })), [conversations]);
   if (!recent.length) return <button type="button" className={className} aria-label={label} title={label} onClick={() => void newConversation()}>{children}</button>;
   return (
-    <Menu label={label} className={className} options={[...recent, { value: '', label: 'Choose another folder…', lead: <span className="menu-icon"><Icon name="folder" /></span> }]}
+    <Menu label={label} className={className} options={[...recent, { value: '', label: 'Choose another folder…', lead: <span className="menu-icon"><Icon name="plus" /></span> }]}
       onPick={(cwd) => void newConversation(cwd || undefined)}>{children}</Menu>
   );
 }
@@ -33,7 +33,7 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
     <li className={`row trust-${c.trust} ${selected ? 'selected' : ''} ${menu ? 'menu-open' : ''}`} onContextMenu={(e) => { if (editing) return; e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
       <button type="button" className="row-main" aria-current={selected ? 'true' : undefined} onClick={() => void select(c.id)} onDoubleClick={() => setEditing(true)}>
         <span className={`dot ${c.status === 'needs-you' ? 'needs' : c.unread && !selected ? 'unread' : ''}`} />
-        <Avatar cwd={c.cwd} />
+        <Pattern id={c.id} working={c.status === 'working'} />
         <span className="row-text">
           <span className="row-top">
             {editing ? <RenameField title={c.title} onDone={save} />
@@ -42,7 +42,7 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
           </span>
           <span className="row-project">{projectName(c.cwd)}</span>
           <span className="row-preview">
-            {c.status === 'needs-you' ? <em>Needs your answer</em> : c.status === 'working' ? <><Dots /> Working</> : c.preview || 'No messages yet'}
+            {c.status === 'needs-you' ? <em>Needs your answer</em> : c.status === 'working' ? 'Working' : c.preview || 'No messages yet'}
           </span>
         </span>
       </button>

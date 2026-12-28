@@ -133,7 +133,10 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .dot.unread { background: var(--tint); }
 .dot.needs { background: var(--amber); }
-.avatar { display: grid; place-items: center; flex: none; border-radius: 50%; color: #fff; font-weight: 600; letter-spacing: -0.02em; background: linear-gradient(hsl(var(--hue) 38% 62%), hsl(var(--hue) 42% 46%)); }
+.pattern { flex: none; fill: oklch(0.6 0.17 var(--hue)); }
+@media (prefers-color-scheme: dark) { .pattern { fill: oklch(0.74 0.15 var(--hue)); } }
+.pattern.working circle { animation: ripple 1.4s infinite ease-in-out; }
+@keyframes ripple { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 .row-text { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .row-top { display: flex; gap: 8px; align-items: baseline; }
 .row-top b, .row-top input { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -146,7 +149,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .row.selected, .row.selected:hover { background: var(--tint); color: #fff; }
 .row.selected :is(time, .row-project, .row-preview, .row-preview em) { color: #fff; opacity: 0.88; }
 .row.selected .dot.needs { background: #fff; }
-.row.selected .avatar { box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.45); }
+.row.selected .pattern { fill: #fff; }
 /* The dots take the time's place while you point at a conversation, so the list stays calm. */
 .row-more { position: absolute; right: 7px; top: 7px; display: grid; place-items: center; width: 26px; height: 21px; border-radius: 6px; opacity: 0; color: var(--ink-2); }
 .row.selected .row-more { color: #fff; opacity: 0; }
@@ -168,7 +171,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border-radius: 7px; }
 .menu button:hover, .menu button:focus { background: var(--hover); outline: none; }
 .menu button.danger { color: var(--red); }
-.menu span:not(.avatar, .menu-icon) { flex: 1; min-width: 0; display: grid; }
+.menu span:not(.menu-icon) { flex: 1; min-width: 0; display: grid; }
 .menu b { font-weight: 500; }
 .menu small { font-size: 12px; line-height: 1.35; color: var(--ink-2); overflow-wrap: anywhere; }
 .menu-icon { width: 26px; display: grid; place-items: center; color: var(--ink-2); }
@@ -209,8 +212,6 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .dots i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: dot 1.3s infinite ease-in-out; }
 .dots i:nth-child(2) { animation-delay: 0.16s; }
 .dots i:nth-child(3) { animation-delay: 0.32s; }
-.row .dots { gap: 2.5px; margin-right: 4px; }
-.row .dots i { width: 4px; height: 4px; }
 @keyframes dot { 0%, 60%, 100% { opacity: 0.35; } 30% { opacity: 1; } }
 .note { align-self: center; margin: 9px 0; font-size: 12px; color: var(--ink-2); text-align: center; text-wrap: pretty; user-select: text; }
 .note.problem { max-width: 520px; padding: 11px 16px; border-radius: 13px; font-size: 13px; color: var(--ink); background: color-mix(in srgb, var(--amber) 15%, transparent); }
