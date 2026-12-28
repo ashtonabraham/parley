@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import type { Browser, Page } from 'playwright';
 import { serve } from '../scripts/browser.ts';
 import { claudePath, mockEnv, tempDir } from './support/claude-env.ts';
@@ -31,6 +31,16 @@ before(async () => {
   page.on('pageerror', (e) => problems.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   await page.goto(app.url);
+});
+// A failure on GitHub's machine may not happen on yours, so say what was there to see. Then tidy up, so one failure doesn't cause the next.
+afterEach(async (t) => {
+  if (skip || !('passed' in t) || t.passed) return;
+  console.log('On screen when it failed:', JSON.stringify(await page.evaluate(() => ({
+    keyboard: document.activeElement?.id || document.activeElement?.className || document.activeElement?.tagName,
+    panels: [...document.querySelectorAll('.panels [aria-pressed=true]')].map((b) => b.getAttribute('aria-label')),
+    terminals: [...document.querySelectorAll('.shell')].map((e) => [...e.querySelectorAll('.xterm-rows > div')].map((r) => r.textContent!.trimEnd()).filter(Boolean).slice(-12)),
+  }))));
+  await page.reload();
 });
 after(async () => { await browser?.close(); await app?.close(); mock?.close(); });
 
@@ -108,6 +118,7 @@ test('terminal: a server started there appears in the preview', { skip }, async 
   await page.locator('.xterm').click();
   await page.keyboard.press('Control+c');
   await page.keyboard.press('Control+c'); // Not a shortcut while the terminal has the keyboard.
+  await page.locator('.xterm-rows').getByText(/[$#]\s*$/).last().waitFor(); // The server has stopped, and the shell is listening again.
   for (const name of ['Terminal', 'Preview']) await page.getByRole('button', { name: `Close ${name}` }).click();
 });
 
