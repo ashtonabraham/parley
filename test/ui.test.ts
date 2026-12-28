@@ -395,7 +395,7 @@ test('every menu opens inside the window, even at its smallest', { skip }, async
   const seen: string[] = [];
   for (const size of [{ width: 720, height: 480 }, { width: 1320, height: 840 }]) {
     await page.setViewportSize(size);
-    for (const trigger of await page.locator('main [aria-haspopup=menu], .sidebar-top [aria-haspopup=menu]').all()) {
+    for (const trigger of await page.locator('main [aria-haspopup=menu], .sidebar-top [aria-haspopup=menu], .sidebar-foot [aria-haspopup=menu]').all()) {
       const name = (await trigger.getAttribute('aria-label'))!;
       await trigger.click();
       const box = (await page.getByRole('menu').boundingBox())!;
@@ -405,6 +405,40 @@ test('every menu opens inside the window, even at its smallest', { skip }, async
     }
   }
   assert.ok(seen.includes('New conversation') && seen.includes('Model'));
+});
+
+test('a color theme changes the app, stays readable, leaves the green and violet modes alone, and is remembered', { skip }, async () => {
+  const color = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).backgroundColor);
+  const luminance = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.map((v) => Number(v) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const pick = async (name: string) => {
+    await page.getByRole('button', { name: 'Color theme' }).click();
+    await page.getByRole('menuitemradio', { name }).click();
+  };
+  const trust = page.getByRole('button', { name: 'How much Claude can do without asking' });
+  const before = (await trust.textContent())!;
+  await trust.click();
+  await page.getByRole('menuitemradio', { name: 'Ask first' }).click();
+  await page.locator('.row.selected.trust-ask').waitFor();
+  const seen = new Set<string>();
+  for (const name of ['Teal', 'Pink', 'Orange', 'Graphite', 'Blue']) {
+    await pick(name);
+    const row = await color('.row.selected');
+    seen.add(row);
+    assert.ok(1.05 / (luminance(row) + 0.05) >= 4.5, `White text is hard to read on ${name}`);
+  }
+  assert.equal(seen.size, 5);
+  await pick('Pink');
+  await trust.click();
+  assert.equal(await color('.menu .swatch.trust-ask'), 'rgb(194, 37, 107)');
+  assert.equal(await color('.menu .swatch.trust-edits'), 'rgb(27, 127, 55)');
+  assert.equal(await color('.menu .swatch.trust-plan'), 'rgb(115, 71, 209)');
+  await page.getByRole('menuitemradio', { name: before }).click();
+  await page.reload();
+  assert.equal(await color('.sidebar-foot .swatch'), 'rgb(194, 37, 107)');
+  await pick('Blue');
 });
 
 test('everything clickable shows the pointing hand', { skip }, async () => {

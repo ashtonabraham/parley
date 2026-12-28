@@ -36,6 +36,8 @@ Details that shaped it:
 
 **One switch for light and dark.** Styles, the terminal and the page in the preview all follow `prefers-color-scheme`. Choosing a theme only tells Electron to answer that question differently, so nothing needs to know there is a choice. It's saved in `settings.json`, which is read before the window opens so it never flashes the wrong color.
 
+**The color theme stands in for blue, and only blue.** `--accent` is the color of "Ask first", the usual mode. Green and violet keep meaning "Edit freely" and "Plan only", so they aren't offered as themes.
+
 **Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed. Terminals work the same way: they share one space with one or two on show, and the hidden ones keep the size they'd be shown at, so switching never disturbs a running program. The tabs and the split button only appear once there are two.
 
 **Reviewed is a fingerprint, not a flag.** Ticking a file stores a hash of its diff. When the agent edits it again the hash no longer matches, and the tick clears itself. Commits are limited to files whose tick still holds, so you can't commit code you haven't seen by accident.

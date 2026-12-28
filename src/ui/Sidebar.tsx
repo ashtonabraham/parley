@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Conversation, Theme } from '../shared/types.ts';
+import type { Conversation } from '../shared/types.ts';
 import { Avatar, ContextMenu, Icon, listTime, Menu, projectName, RenameField, type MenuOption } from './bits.tsx';
 import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
 
@@ -56,17 +56,35 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
 
 export const Dots = () => <span className="dots" aria-hidden="true"><i /><i /><i /></span>;
 
-const THEME_OPTIONS: (MenuOption & { value: Theme })[] = [{ value: 'system', label: 'Match this Mac' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }];
+// Green and violet are missing on purpose: they already mean "Edit freely" and "Plan only".
+const ACCENTS = { blue: 'Blue', teal: 'Teal', pink: 'Pink', orange: 'Orange', graphite: 'Graphite' };
+type Accent = keyof typeof ACCENTS;
+function savedAccent(): Accent { try { const a = localStorage.getItem('accent'); return a && Object.hasOwn(ACCENTS, a) ? a as Accent : 'blue'; } catch { return 'blue'; } }
+document.documentElement.dataset.accent = savedAccent(); // Before anything is drawn, so it never flashes blue.
 
-function ThemeMenu() {
-  const [theme, setTheme] = useState<Theme | null>(null);
-  useEffect(() => { void shell.theme().then(setTheme); }, []);
-  if (!theme) return null;
+function AccentMenu() {
+  const [accent, setAccent] = useState(savedAccent);
+  const pick = (a: Accent) => {
+    setAccent(a);
+    document.documentElement.dataset.accent = a;
+    try { localStorage.setItem('accent', a); } catch { /* It still changes for now. */ }
+  };
   return (
-    <div className="sidebar-foot">
-      <Menu label="Light or dark" className="icon-btn" up value={theme} options={THEME_OPTIONS} onPick={(v) => { setTheme(v as Theme); void attempt(shell.setTheme(v as Theme)); }}><Icon name="theme" /></Menu>
-    </div>
+    <Menu label="Color theme" className="icon-btn" up value={accent} onPick={(a) => pick(a as Accent)}
+      options={Object.entries(ACCENTS).map(([value, label]) => ({ value, label, lead: <i className="swatch" data-accent={value} /> }))}><i className="swatch" data-accent={accent} /></Menu>
   );
+}
+
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+function ThemeButton() {
+  const [dark, setDark] = useState(darkQuery.matches);
+  useEffect(() => {
+    const onChange = () => setDark(darkQuery.matches);
+    darkQuery.addEventListener('change', onChange);
+    return () => darkQuery.removeEventListener('change', onChange);
+  }, []);
+  const next = dark ? 'light' : 'dark';
+  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} onClick={() => void attempt(shell.setTheme(next))}><Icon name={dark ? 'sun' : 'moon'} /></button>;
 }
 
 export function Sidebar() {
@@ -94,7 +112,7 @@ export function Sidebar() {
       </div>
       <ul>{shown.map((c) => <Row key={c.id} c={c} selected={c.id === selected} />)}</ul>
       {q && !shown.length && <p className="empty">Nothing matches “{query}”.</p>}
-      <ThemeMenu />
+      <div className="sidebar-foot">{shell.canSetTheme && <ThemeButton />}<AccentMenu /></div>
     </nav>
   );
 }

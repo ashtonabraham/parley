@@ -88,7 +88,6 @@ handle('pick-folder', async () => {
   return res.filePaths[0] ?? null;
 });
 handle('open-external', openExternal);
-handle('theme', () => nativeTheme.themeSource);
 handle('set-theme', setTheme);
 handle('capture', async (r: Electron.Rectangle) => (await win!.webContents.capturePage({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) })).toPNG().toString('base64'));
 
@@ -119,7 +118,7 @@ function buildMenu(): void {
     { label: 'File', submenu: [cmd('New Conversation', 'CmdOrCtrl+N', 'new'), { type: 'separator' }, { role: 'close' }] },
     { role: 'editMenu' },
     { label: 'Conversation', submenu: [cmd('Find…', 'CmdOrCtrl+K', 'find'), cmd('Stop', 'CmdOrCtrl+.', 'stop'), { type: 'separator' }, cmd('Previous', 'CmdOrCtrl+Shift+[', 'previous'), cmd('Next', 'CmdOrCtrl+Shift+]', 'next')] },
-    { label: 'View', submenu: [cmd('Changes', 'CmdOrCtrl+1', 'changes'), cmd('Terminal', 'CmdOrCtrl+2', 'terminal'), cmd('Preview', 'CmdOrCtrl+3', 'preview'), cmd('All Panels', 'CmdOrCtrl+0', 'all'), { type: 'separator' }, { role: 'resetZoom', accelerator: 'CmdOrCtrl+Alt+0' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
+    { label: 'View', submenu: [cmd('Changes', 'CmdOrCtrl+1', 'changes'), cmd('Terminal', 'CmdOrCtrl+2', 'terminal'), cmd('Preview', 'CmdOrCtrl+3', 'preview'), cmd('All Panels', 'CmdOrCtrl+0', 'all'), { type: 'separator' }, { label: 'Match System Light or Dark', click: () => setTheme('system') }, { type: 'separator' }, { role: 'resetZoom', accelerator: 'CmdOrCtrl+Alt+0' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
     { role: 'windowMenu' },
   ]));
 }

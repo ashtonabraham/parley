@@ -100,23 +100,22 @@ test('no button in the title bar is lost to moving the window', { skip }, async 
   await page.getByRole('button', { name: 'Close zsh' }).click();
 });
 
-test('light and dark can be chosen, reach the terminal, and are remembered', { skip }, async () => {
+test('one click switches light and dark, it reaches the terminal, and is remembered', { skip }, async () => {
   const isDark = (p: Page) => p.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
   const background = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).backgroundColor);
-  const pick = async (name: string) => {
-    await page.getByRole('button', { name: 'Light or dark' }).click();
-    await page.getByRole('menuitemradio', { name }).click();
-  };
-  for (const [name, dark, main, terminal] of [['Dark', true, 'rgb(30, 30, 31)', 'rgb(30, 30, 30)'], ['Light', false, 'rgb(255, 255, 255)', 'rgb(255, 255, 255)']] as const) {
-    await pick(name);
+  if (await isDark(page)) await page.getByRole('button', { name: 'Switch to light' }).click();
+  for (const [name, dark, main, terminal] of [['dark', true, 'rgb(30, 30, 31)', 'rgb(30, 30, 30)'], ['light', false, 'rgb(255, 255, 255)', 'rgb(255, 255, 255)']] as const) {
+    await page.getByRole('button', { name: `Switch to ${name}` }).click();
+    assert.equal(await page.getByRole('menu').count(), 0);
     await page.waitForFunction((want) => matchMedia('(prefers-color-scheme: dark)').matches === want, dark);
     assert.equal(await background('main'), main);
     await page.waitForFunction((want) => getComputedStyle(document.querySelector('.xterm-viewport')!).backgroundColor === want || getComputedStyle(document.querySelector('.xterm-scrollable-element')!).backgroundColor === want, terminal);
   }
   assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'settings.json'), 'utf8')), { theme: 'light' });
 
-  // A fresh start opens in the saved choice, here the opposite of what this Mac uses.
-  await pick('Match this Mac');
+  // The View menu goes back to following the Mac. A fresh start opens in the saved choice, here the opposite.
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.find((i) => i.label === 'View')!.submenu!.items.find((i) => i.label === 'Match System Light or Dark')!.click());
+  assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'settings.json'), 'utf8')), { theme: 'system' });
   const theme = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors) ? 'light' : 'dark';
   const saved = tempDir('userdata');
   writeFileSync(path.join(saved, 'settings.json'), JSON.stringify({ theme }));

@@ -178,9 +178,8 @@ export interface Shell {
   /** Photograph part of the window. Null where unsupported. */
   capture(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;
   pathForFile(file: File): string;
-  /** Null where it can't be chosen. */
-  theme(): Promise<Theme | null>;
   setTheme(theme: Theme): Promise<void>;
+  canSetTheme: boolean;
   canCapture: boolean;
 }
 

@@ -10,7 +10,6 @@
   --line: rgb(0 0 0 / 0.1);
   --hover: rgb(0 0 0 / 0.055);
   --float: #ffffff;
-  --blue: #0a66f0;
   --green: #1b7f37;
   --violet: #7347d1;
   --red: #c8281e;
@@ -19,8 +18,14 @@
   --del: #fdeaea;
   --shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 10px 30px rgb(0 0 0 / 0.16);
   --mono: ui-monospace, 'SF Mono', Menlo, 'DejaVu Sans Mono', monospace;
-  --tint: var(--blue);
+  --tint: var(--accent);
 }
+/* The color theme. Each is dark enough for white text. */
+:root, [data-accent='blue'] { --accent: #0a66f0; }
+[data-accent='teal'] { --accent: #0b7285; }
+[data-accent='pink'] { --accent: #c2256b; }
+[data-accent='orange'] { --accent: #b84a00; }
+[data-accent='graphite'] { --accent: #5f6068; }
 @media (prefers-color-scheme: dark) {
   :root {
     --ink: #ececee;
@@ -40,7 +45,7 @@
   }
 }
 /* The color of your side of the conversation is how much you've let the agent do. */
-.trust-ask { --tint: var(--blue); }
+.trust-ask { --tint: var(--accent); }
 .trust-edits { --tint: var(--green); }
 .trust-plan { --tint: var(--violet); }
 
@@ -119,7 +124,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .drag .search:not(.open) input { -webkit-app-region: drag; }
 .search input::-webkit-search-cancel-button { display: none; }
 .sidebar ul { overflow-y: auto; flex: 1; padding: 0 8px 12px; }
-.sidebar-foot { flex: none; padding: 6px 12px 10px; }
+.sidebar-foot { flex: none; display: flex; gap: 2px; padding: 6px 12px 10px; }
+.sidebar-foot .swatch { width: 13px; height: 13px; background: var(--accent); }
 .sidebar > .empty { position: absolute; top: 60px; width: 292px; }
 .row { position: relative; border-radius: 11px; }
 .row:hover { background: var(--hover); }
