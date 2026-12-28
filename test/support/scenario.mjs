@@ -61,7 +61,8 @@ export function agent(dir) {
       [use('Write', { file_path: file('notes.md'), content: '# Notes\n\nTry it with asparagus.\n' })],
       [text('Added `notes.md`.')],
     ][step] ?? [text('Done.')];
-    if (ask.includes('long story')) return [text(Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}. The orzo simmered while the peas waited their turn.`).join('\n\n'))];
+    // Long enough that it's always still going when a test presses Stop, however slow the machine.
+    if (ask.includes('long story')) return [text(Array.from({ length: 2000 }, (_, i) => `Paragraph ${i + 1}. The orzo simmered while the peas waited their turn.`).join('\n\n'))];
     if (ask.includes('trouble')) return [text('<img src=x onerror="window.hacked=1"><script>window.hacked=1</script>[a link](javascript:window.hacked=1) and a table:\n\n| A | B |\n|---|---|\n| 1 | 2 |')];
     return [text('Happy to help. What would you like to change?')];
   };
