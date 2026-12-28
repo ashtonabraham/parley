@@ -4,7 +4,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import type { EngineEvent, TerminalInfo } from '../../shared/types.ts';
 import { Icon, Menu } from '../bits.tsx';
-import { closeTerminal, engine, frontTerminal, loadTerminals, newTerminal, setState, showTerminal, touched, useStore } from '../store.ts';
+import { closeTerminal, engine, enterTerminal, frontTerminal, loadTerminals, newTerminal, setState, showTerminal, toggleSplit, touched, useStore } from '../store.ts';
 
 const dark = window.matchMedia('(prefers-color-scheme: dark)');
 const theme = () => (dark.matches
@@ -17,6 +17,7 @@ const NONE: TerminalInfo[] = [];
 export function TerminalTabs({ id }: { id: string }) {
   const terminals = useStore((s) => s.terminals[id]) ?? NONE;
   const front = useStore((s) => frontTerminal(s, id));
+  const split = useStore((s) => s.split[id]);
   const shells = useStore((s) => s.shells);
   const tabs = useRef<HTMLDivElement>(null);
   useEffect(() => { tabs.current?.querySelector('[aria-pressed=true]')?.parentElement!.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [front, terminals]);
@@ -25,27 +26,34 @@ export function TerminalTabs({ id }: { id: string }) {
       {terminals.length < 2 ? <h2>Terminal</h2> : (
         <div className="tabs" role="group" aria-label="Open terminals" ref={tabs}>
           {terminals.map((t) => (
-            <span key={t.id} className="tab">
+            <span key={t.id} className={`tab ${split?.includes(t.id) ? 'on-show' : ''}`}>
               <button type="button" aria-pressed={t.id === front} onClick={() => showTerminal(id, t.id)}>{t.name}</button>
               <button type="button" className="tab-close" aria-label={`Close ${t.name}`} title={`Close ${t.name}`} onClick={() => void closeTerminal(t.id)}><Icon name="close" size={11} /></button>
             </span>
           ))}
         </div>
       )}
+      {terminals.length > 1 && <button type="button" className="icon-btn" aria-pressed={!!split} aria-label="Show two at once" title="Show two at once" onClick={() => toggleSplit(id)}><Icon name="split" /></button>}
       <Menu label="New terminal" className="icon-btn" align="end" options={shells.map((s, i) => ({ value: s, label: s, about: i ? undefined : 'Your usual shell' }))} onPick={(shell) => void newTerminal(id, { shell })}><Icon name="plus" /></Menu>
     </>
   );
 }
 
-/** All of a conversation's terminals stay in place, one in front, so switching never redraws or resizes a running program. */
+/**
+ * All of a conversation's terminals stay in place, with one or two on show. The
+ * hidden ones keep the size they'd be shown at, so switching never redraws or
+ * resizes a running program.
+ */
 export function TerminalPanel({ id }: { id: string }) {
   const terminals = useStore((s) => s.terminals[id]) ?? NONE;
   const front = useStore((s) => frontTerminal(s, id));
+  const split = useStore((s) => s.split[id]);
   useEffect(() => { void loadTerminals(id); }, [id]);
-  return <div className="shells">{terminals.map((t) => <Shell key={t.id} conversation={id} id={t.id} front={t.id === front} />)}</div>;
+  const place = (t: string) => (split ? (['first', 'second'][split.indexOf(t)] ?? 'behind') : t === front ? '' : 'behind');
+  return <div className={`shells ${split ? 'split' : ''}`}>{terminals.map((t) => <Shell key={t.id} conversation={id} id={t.id} front={t.id === front} place={place(t.id)} />)}</div>;
 }
 
-function Shell({ conversation, id, front }: { conversation: string; id: string; front: boolean }) {
+function Shell({ conversation, id, front, place }: { conversation: string; id: string; front: boolean; place: string }) {
   const box = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>(null);
   const [ready, setReady] = useState(false);
@@ -91,7 +99,7 @@ function Shell({ conversation, id, front }: { conversation: string; id: string; 
   useEffect(() => { if (front && ready && wanted) { setState({ focusTerminal: false }); terminal.current!.focus(); } }, [front, ready, wanted]);
 
   return (
-    <div className={`shell ${front ? '' : 'behind'}`}>
+    <div className={`shell ${place}`} onFocus={() => enterTerminal(conversation, id)}>
       {error && <p className="empty">The terminal couldn’t start: {error}</p>}
       {ended && <div className="empty">This terminal session ended. <button type="button" className="btn" onClick={() => setRound(round + 1)}>Start a new one</button></div>}
       <div ref={box} className="xterm-box" />

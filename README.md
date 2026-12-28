@@ -14,7 +14,7 @@ A Mac app for working with Claude Code the way you'd message a person. You ask, 
 - **Review.** Read every change since your last commit, comment on a line to send it back, and tick files off. If a file changes after you ticked it, the tick comes off. Only reviewed files can be committed.
 - **Choose the model and effort.** Pick both under the message box, per conversation, even partway through.
 - **Find it again.** Conversations are named after what they're about, and the name keeps up as the work moves on. Double-click a name to choose your own, or right-click for more.
-- **Run and look.** Each conversation has its own terminals, as many as you need, in zsh or bash. When a dev server starts, there or in Claude's hands, it opens in the preview, and one button attaches a screenshot to your next message.
+- **Run and look.** Each conversation has its own terminals, as many as you need, in zsh or bash, with two on show at once if you like. When a dev server starts, there or in Claude's hands, it opens in the preview, and one button attaches a screenshot to your next message.
 
 ![Commenting on a line of a change](docs/review.png)
 

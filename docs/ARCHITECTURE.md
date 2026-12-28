@@ -34,7 +34,7 @@ Details that shaped it:
 
 **Color carries permission.** Messages apps made blue and green bubbles mean something. Here they answer the question that matters when you look back over an agent's work: what was it allowed to do when I said this? The mode is stored on each message, not looked up later.
 
-**Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed. Terminals work the same way: they share one space with one in front, so a program running in another keeps its size and its screen. The tabs only appear once there are two.
+**Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed. Terminals work the same way: they share one space with one or two on show, and the hidden ones keep the size they'd be shown at, so switching never disturbs a running program. The tabs and the split button only appear once there are two.
 
 **Reviewed is a fingerprint, not a flag.** Ticking a file stores a hash of its diff. When the agent edits it again the hash no longer matches, and the tick clears itself. Commits are limited to files whose tick still holds, so you can't commit code you haven't seen by accident.
 

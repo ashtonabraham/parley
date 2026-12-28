@@ -21,8 +21,10 @@ export interface State {
   /** Set when you open or switch terminals yourself, so the one you see takes the keyboard just that once. */
   focusTerminal: boolean;
   terminals: Record<string, TerminalInfo[]>;
-  /** The terminal in front, by conversation. */
+  /** The terminal in front, by conversation. In a split, the one you're using. */
   terminal: Record<string, string>;
+  /** Two terminals on show together, in their places. One of them is the one in front. */
+  split: Record<string, [string, string] | undefined>;
   /** Shells a new terminal can use. The first is your usual one. */
   shells: string[];
   servers: Record<string, string>;
@@ -34,7 +36,7 @@ export interface State {
 }
 
 let state: State = {
-  ready: false, health: null, conversations: [], items: {}, selected: null, panels: [], focusTerminal: false, terminals: {}, terminal: {}, shells: [],
+  ready: false, health: null, conversations: [], items: {}, selected: null, panels: [], focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
   servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null,
 };
 const listeners = new Set<() => void>();
@@ -103,7 +105,7 @@ window.parley.onEvent((e) => {
     case 'terminals': {
       // Typing "exit" hands the keyboard to whichever terminal takes its place.
       const typing = !!document.activeElement?.closest('.xterm');
-      setState({ terminals: { ...state.terminals, [e.conversationId]: e.terminals }, ...(typing ? { focusTerminal: true } : {}) });
+      setState({ ...withTerminals(e.conversationId, e.terminals), ...(typing ? { focusTerminal: true } : {}) });
       break;
     }
     case 'term-data':
@@ -185,11 +187,36 @@ export const frontTerminal = (s: State, id: string): string | undefined => {
   const open = s.terminals[id];
   return (open?.find((t) => t.id === s.terminal[id]) ?? open?.at(-1))?.id;
 };
+/** Take in what's open now. When half of a split has closed, the other half gets the space. */
+function withTerminals(id: string, open: TerminalInfo[]): Partial<State> {
+  const terminals = { ...state.terminals, [id]: open };
+  const left = state.split[id]?.filter((t) => open.some((o) => o.id === t));
+  if (!left || left.length === 2) return { terminals };
+  return { terminals, split: { ...state.split, [id]: undefined }, terminal: { ...state.terminal, ...(left[0] ? { [id]: left[0] } : {}) } };
+}
 export async function loadTerminals(id: string): Promise<void> {
   const found = await attempt(engine.termList(id));
-  if (found) setState({ terminals: { ...state.terminals, [id]: found.terminals }, shells: found.shells });
+  if (found) setState({ ...withTerminals(id, found.terminals), shells: found.shells });
 }
-export const showTerminal = (id: string, terminalId: string): void => setState({ terminal: { ...state.terminal, [id]: terminalId }, focusTerminal: true });
+/** Bring a terminal to the front. In a split, it takes the place of the one you were using. */
+export function showTerminal(id: string, terminalId: string): void {
+  const pair = state.split[id];
+  const front = frontTerminal(state, id);
+  const split = pair && !pair.includes(terminalId) ? { ...state.split, [id]: pair.map((t) => (t === front ? terminalId : t)) as [string, string] } : state.split;
+  setState({ split, terminal: { ...state.terminal, [id]: terminalId }, focusTerminal: true });
+}
+/** You clicked into a terminal that is already on show. */
+export function enterTerminal(id: string, terminalId: string): void {
+  if (frontTerminal(state, id) !== terminalId) setState({ terminal: { ...state.terminal, [id]: terminalId } });
+}
+/** Show the terminal in front together with its neighbour, or on its own again. */
+export function toggleSplit(id: string): void {
+  const open = (state.terminals[id] ?? []).map((t) => t.id);
+  const front = frontTerminal(state, id);
+  if (!front || open.length < 2) return;
+  const at = Math.min(open.indexOf(front), open.length - 2);
+  setState({ split: { ...state.split, [id]: state.split[id] ? undefined : [open[at]!, open[at + 1]!] }, terminal: { ...state.terminal, [id]: front }, focusTerminal: true });
+}
 export async function newTerminal(id: string, options: { shell?: string; run?: string }): Promise<void> {
   const made = await attempt(engine.termNew(id, options));
   if (!made) return;

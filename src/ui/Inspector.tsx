@@ -43,7 +43,8 @@ function dragging(e: PointerEvent, move: (dx: number, dy: number) => void): void
 export function Inspector({ id, panels }: { id: string; panels: Panel[] }) {
   const windowWidth = useWindowWidth();
   const [chosen, setChosen] = useState<number | null>(null);
-  const [share, setShare] = useState<Record<Panel, number>>({ changes: 1, terminal: 0.8, preview: 1.2 });
+  // Whole numbers, because a panel on its own with a share below 1 wouldn't fill the height.
+  const [share, setShare] = useState<Record<Panel, number>>({ changes: 5, terminal: 4, preview: 6 });
   const box = useRef<HTMLElement>(null);
 
   const roomy = windowWidth - 292 - 460;
