@@ -111,6 +111,59 @@ test('terminal: a server started there appears in the preview', { skip }, async 
   for (const name of ['Terminal', 'Preview']) await page.getByRole('button', { name: `Close ${name}` }).click();
 });
 
+test('several terminals: pick a shell, switch without losing anything, close', { skip }, async () => {
+  const panel = page.getByRole('region', { name: 'Terminal', exact: true });
+  const tab = (name: string) => panel.getByRole('button', { name, exact: true });
+  const screen = page.locator('.shell:not(.behind) .xterm-rows');
+  const focused = () => page.locator('.shell:not(.behind) .xterm.focus').waitFor();
+  const add = async (shell: RegExp, name: string) => { await tab('New terminal').click(); await page.getByRole('menuitem', { name: shell }).click(); await tab(name).waitFor(); await focused(); };
+  await page.getByRole('button', { name: /^Terminal/ }).click();
+  await panel.getByRole('heading', { name: 'Terminal' }).waitFor(); // One terminal needs no tabs.
+  await focused();
+  await page.keyboard.type('echo first-$((40+2))\n');
+  await screen.getByText('first-42', { exact: true }).waitFor();
+
+  await tab('New terminal').click();
+  assert.deepEqual(await page.getByRole('menuitem').locator('b').allTextContents(), ['bash', 'zsh']);
+  await shot('4a-pick-a-shell');
+  await page.keyboard.press('Escape');
+  await add(/^zsh/, 'zsh');
+  assert.equal(await tab('zsh').getAttribute('aria-pressed'), 'true');
+  await screen.getByText(/[%$#]/).first().waitFor();
+  await page.keyboard.type('echo "in ${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}"\n'); // It has the keyboard already.
+  await screen.getByText('in zsh', { exact: true }).waitFor();
+  await add(/^bash/, 'bash 2');
+  await screen.getByText(/[$#]/).first().waitFor();
+  await page.keyboard.type('echo "in ${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}"\n');
+  await screen.getByText('in bash', { exact: true }).waitFor();
+  await shot('4b-terminals');
+
+  await tab('bash').click();
+  await focused();
+  await screen.getByText('first-42', { exact: true }).waitFor();
+  await page.keyboard.type('echo back-$((40+3))\n');
+  await screen.getByText('back-43', { exact: true }).waitFor();
+
+  // Hiding the panel keeps them all, and which one was in front.
+  await page.getByRole('button', { name: 'Close Terminal' }).click();
+  await page.getByRole('button', { name: /^Terminal/ }).click();
+  await screen.getByText('back-43', { exact: true }).waitFor();
+  assert.equal(await page.locator('.tab').count(), 3);
+
+  // Leaving a shell closes its tab and moves the keyboard to the next one.
+  await tab('zsh').click();
+  await focused();
+  await page.keyboard.type('exit\n');
+  await tab('zsh').waitFor({ state: 'detached' });
+  await focused();
+  await page.keyboard.type('echo next-$((40+4))\n');
+  await screen.getByText('next-44', { exact: true }).waitFor();
+  await tab('Close bash 2').click();
+  await panel.getByRole('heading', { name: 'Terminal' }).waitFor();
+  await screen.getByText('back-43', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Close Terminal' }).click();
+});
+
 test('questions are answered with one tap', { skip }, async () => {
   await say('How should we keep recipes?');
   await page.getByRole('button', { name: /In the browser/ }).waitFor();

@@ -4,14 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   AgentItem, AskItem, Attachment, Changes, Conversation, Decision, Effort, Engine, EngineEvent, Health, Item,
-  ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TermHistory, ToolItem, Trust, Upload,
+  ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TerminalInfo, TermHistory, ToolItem, Trust, Upload,
 } from '../shared/types.ts';
 import { Agent, type AgentEvent } from './agent.ts';
 import { describeAlways, describeEdit, describeTool, digest, titleFrom } from './describe.ts';
 import * as git from './git.ts';
 import { findCommand, versionOf } from './locate.ts';
 import { Store } from './store.ts';
-import { findServer, Terminals, type SpawnPty } from './terminal.ts';
+import { findServer, findShells, Terminals, type SpawnPty } from './terminal.ts';
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -58,7 +58,7 @@ export class ParleyEngine implements Engine {
   constructor(opts: EngineOptions) {
     this.opts = opts;
     this.store = new Store(opts.dir);
-    this.terminals = new Terminals(opts.spawnPty, (e) => this.emit(e));
+    this.terminals = new Terminals(opts.spawnPty, findShells(opts.env.SHELL), (e) => this.emit(e));
   }
 
   async load(): Promise<void> {
@@ -129,7 +129,7 @@ export class ParleyEngine implements Engine {
     this.threads.delete(id);
     clearTimeout(t.idle);
     t.agent?.close();
-    this.terminals.close(id);
+    this.terminals.closeAll(id);
     await this.store.remove(id);
     this.store.saveIndex(() => this.index());
     this.emit({ type: 'removed', id });
@@ -480,12 +480,19 @@ export class ParleyEngine implements Engine {
   async commit(id: string, message: string, paths: string[]): Promise<void> { return git.commit(this.get(id).info.cwd, message, paths); }
   async findFiles(id: string, query: string): Promise<string[]> { return git.findFiles(this.get(id).info.cwd, query); }
 
-  async termOpen(id: string, cols: number, rows: number): Promise<TermHistory> {
-    const { cwd } = this.get(id).info;
-    return this.terminals.start(id, cwd || os.homedir(), this.opts.env, cols, rows);
+  async termList(id: string): Promise<{ terminals: TerminalInfo[]; shells: string[] }> {
+    this.get(id);
+    if (!this.terminals.list(id).length) this.terminals.add(id);
+    return { terminals: this.terminals.list(id), shells: this.terminals.shells };
   }
-  async termInput(id: string, data: string): Promise<void> { this.terminals.write(id, data); }
-  async termResize(id: string, cols: number, rows: number): Promise<void> { this.terminals.resize(id, cols, rows); }
+  async termNew(id: string, options?: { shell?: string; run?: string }): Promise<TerminalInfo> { this.get(id); return this.terminals.add(id, options); }
+  async termOpen(id: string, terminalId: string, cols: number, rows: number): Promise<TermHistory> {
+    const { cwd } = this.get(id).info;
+    return this.terminals.start(terminalId, cwd || os.homedir(), this.opts.env, cols, rows);
+  }
+  async termInput(terminalId: string, data: string): Promise<void> { this.terminals.write(terminalId, data); }
+  async termResize(terminalId: string, cols: number, rows: number): Promise<void> { this.terminals.resize(terminalId, cols, rows); }
+  async termClose(terminalId: string): Promise<void> { this.terminals.close(terminalId); }
 }
 
 /** Close out anything in progress. Returns the same object when there is nothing to do. */

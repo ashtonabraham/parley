@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { Bridge, Changes, Conversation, Engine, Health, Item, ModelOption, SlashCommand, Upload } from '../shared/types.ts';
+import type { Bridge, Changes, Conversation, Engine, Health, Item, ModelOption, SlashCommand, TerminalInfo, Upload } from '../shared/types.ts';
 
 declare global { interface Window { parley: Bridge } }
 export const engine: Engine = window.parley.engine;
@@ -18,8 +18,13 @@ export interface State {
   selected: string | null;
   /** Open panels, always in the order above. */
   panels: Panel[];
-  /** Set when you open the terminal yourself, so it takes the keyboard just that once. */
+  /** Set when you open or switch terminals yourself, so the one you see takes the keyboard just that once. */
   focusTerminal: boolean;
+  terminals: Record<string, TerminalInfo[]>;
+  /** The terminal in front, by conversation. */
+  terminal: Record<string, string>;
+  /** Shells a new terminal can use. The first is your usual one. */
+  shells: string[];
   servers: Record<string, string>;
   changes: Record<string, Changes>;
   drafts: Record<string, Draft>;
@@ -29,7 +34,7 @@ export interface State {
 }
 
 let state: State = {
-  ready: false, health: null, conversations: [], items: {}, selected: null, panels: [], focusTerminal: false,
+  ready: false, health: null, conversations: [], items: {}, selected: null, panels: [], focusTerminal: false, terminals: {}, terminal: {}, shells: [],
   servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null,
 };
 const listeners = new Set<() => void>();
@@ -95,6 +100,12 @@ window.parley.onEvent((e) => {
     case 'files-touched': scheduleChanges(e.conversationId); break;
     case 'server-found': setState({ servers: { ...state.servers, [e.conversationId]: e.url } }); break;
     case 'agent-info': setState({ commands: e.commands, models: e.models }); break;
+    case 'terminals': {
+      // Typing "exit" hands the keyboard to whichever terminal takes its place.
+      const typing = !!document.activeElement?.closest('.xterm');
+      setState({ terminals: { ...state.terminals, [e.conversationId]: e.terminals }, ...(typing ? { focusTerminal: true } : {}) });
+      break;
+    }
     case 'term-data':
     case 'term-exit': touched.dispatchEvent(new CustomEvent(e.type, { detail: e })); break;
   }
@@ -165,6 +176,36 @@ export async function sendDraft(id: string): Promise<void> {
     editDraft(id, draft); // Never lose what someone typed.
     toast(err instanceof Error ? err.message : String(err));
   }
+}
+
+// ── Terminals ────────────────────────────────────────────────────────────────
+
+/** The terminal in front. If that one has closed, the last one. */
+export const frontTerminal = (s: State, id: string): string | undefined => {
+  const open = s.terminals[id];
+  return (open?.find((t) => t.id === s.terminal[id]) ?? open?.at(-1))?.id;
+};
+export async function loadTerminals(id: string): Promise<void> {
+  const found = await attempt(engine.termList(id));
+  if (found) setState({ terminals: { ...state.terminals, [id]: found.terminals }, shells: found.shells });
+}
+export const showTerminal = (id: string, terminalId: string): void => setState({ terminal: { ...state.terminal, [id]: terminalId }, focusTerminal: true });
+export async function newTerminal(id: string, options: { shell?: string; run?: string }): Promise<void> {
+  const made = await attempt(engine.termNew(id, options));
+  if (!made) return;
+  const open = state.terminals[id] ?? [];
+  // The engine announces it too, sometimes later than this reply.
+  if (!open.some((t) => t.id === made.id)) setState({ terminals: { ...state.terminals, [id]: [...open, made] } });
+  showTerminal(id, made.id);
+}
+export async function closeTerminal(terminalId: string): Promise<void> {
+  await attempt(engine.termClose(terminalId));
+  setState({ focusTerminal: true });
+}
+/** Run something in a terminal of its own, so it can't land in the middle of whatever another one is doing. */
+export async function runInTerminal(id: string, line: string): Promise<void> {
+  await newTerminal(id, { run: line });
+  openPanel('terminal');
 }
 
 export const openPanel = (panel: Panel): void => setState({ panels: PANELS.filter((p) => p === panel || state.panels.includes(p)), focusTerminal: panel === 'terminal' });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } fr
 import { Icon } from './bits.tsx';
 import { ChangesPanel } from './panels/Changes.tsx';
 import { PreviewPanel } from './panels/Preview.tsx';
-import { TerminalPanel } from './panels/Terminal.tsx';
+import { TerminalPanel, TerminalTabs } from './panels/Terminal.tsx';
 import { closePanel, type Panel } from './store.ts';
 
 export const NAMES: Record<Panel, string> = { changes: 'Changes', terminal: 'Terminal', preview: 'Preview' };
@@ -38,7 +38,7 @@ function dragging(e: PointerEvent, move: (dx: number, dy: number) => void): void
 /**
  * The right-hand side: any mix of changes, terminal and preview. The panels are
  * always siblings and only their grid placement changes, so rearranging never
- * restarts the terminal or reloads the page you're previewing.
+ * restarts a terminal or reloads the page you're previewing.
  */
 export function Inspector({ id, panels }: { id: string; panels: Panel[] }) {
   const windowWidth = useWindowWidth();
@@ -82,7 +82,7 @@ export function Inspector({ id, panels }: { id: string; panels: Panel[] }) {
             {stacked && <div className="resize-row" role="separator" aria-orientation="horizontal" aria-label={`Resize ${NAMES[p]}`} tabIndex={0}
               onKeyDown={(e) => { if (e.key === 'ArrowUp') trade(p, -24, heights()); if (e.key === 'ArrowDown') trade(p, 24, heights()); }}
               onPointerDown={(e) => { const from = heights(); dragging(e, (_dx, dy) => trade(p, dy, from)); }} />}
-            <div className={`panel-top ${stacked ? '' : 'drag'}`}><h2>{NAMES[p]}</h2><button type="button" className="icon-btn" aria-label={`Close ${NAMES[p]}`} title={`Close ${NAMES[p]}`} onClick={() => closePanel(p)}><Icon name="close" /></button></div>
+            <div className={`panel-top ${stacked ? '' : 'drag'}`}>{p === 'terminal' ? <TerminalTabs id={id} /> : <h2>{NAMES[p]}</h2>}<button type="button" className="icon-btn" aria-label={`Close ${NAMES[p]}`} title={`Close ${NAMES[p]}`} onClick={() => closePanel(p)}><Icon name="close" /></button></div>
             <View key={id} id={id} />
           </section>
         );

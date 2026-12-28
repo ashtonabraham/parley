@@ -62,6 +62,18 @@ test('you can type in the terminal straight away, and after clicking elsewhere a
   await page.locator('.xterm-rows').getByText('second-43', { exact: true }).waitFor();
 });
 
+test('a second terminal can use the other shell, next to the first', { skip }, async () => {
+  const front = page.locator('.shell:not(.behind)');
+  await page.getByRole('button', { name: 'New terminal' }).click();
+  await page.getByRole('menuitem', { name: 'zsh' }).click();
+  await page.getByRole('button', { name: 'zsh', exact: true }).waitFor();
+  await front.locator('.xterm.focus').waitFor();
+  await page.keyboard.type('echo "in ${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}"\n');
+  await front.getByText('in zsh', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Close zsh' }).click();
+  await front.locator('.xterm-rows').getByText('second-43', { exact: true }).waitFor();
+});
+
 test('the preview screenshot button attaches a picture', { skip }, async () => {
   await page.locator('.xterm').click();
   await page.keyboard.type('PORT=48733 npm run dev\n');

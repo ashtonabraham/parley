@@ -3,7 +3,7 @@ import type { AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, Use
 import { Icon, threadTime } from './bits.tsx';
 import { highlight, languageOf, Markdown } from './markdown.tsx';
 import { Dots } from './Sidebar.tsx';
-import { attempt, engine, openPanel, useStore } from './store.ts';
+import { attempt, engine, runInTerminal, useStore } from './store.ts';
 
 // ── Shaping ──────────────────────────────────────────────────────────────────
 
@@ -209,7 +209,7 @@ function View({ id, item, tail }: { id: string; item: Exclude<Item, ToolItem>; t
     case 'question': return <Questions id={id} item={item} />;
     case 'note': return (
       <p className={`note ${item.tone}`}>{item.text}
-        {item.action === 'sign-in' && <button type="button" className="btn" onClick={() => { openPanel('terminal'); void attempt(engine.termOpen(id, 80, 24).then(() => engine.termInput(id, 'claude auth login\r'))); }}>Sign in</button>}
+        {item.action === 'sign-in' && <button type="button" className="btn" onClick={() => void runInTerminal(id, 'claude auth login')}>Sign in</button>}
       </p>
     );
   }

@@ -113,9 +113,13 @@ export type EngineEvent =
   | { type: 'delta'; conversationId: string; itemId: string; text: string }
   | { type: 'files-touched'; conversationId: string }
   | { type: 'server-found'; conversationId: string; url: string }
-  | { type: 'term-data'; conversationId: string; data: string; end: number }
-  | { type: 'term-exit'; conversationId: string }
+  | { type: 'terminals'; conversationId: string; terminals: TerminalInfo[] }
+  | { type: 'term-data'; terminalId: string; data: string; end: number }
+  | { type: 'term-exit'; terminalId: string }
   | { type: 'agent-info'; commands: SlashCommand[]; models: ModelOption[] };
+
+/** An open terminal, named after its shell: "zsh", then "zsh 2". */
+export interface TerminalInfo { id: string; name: string }
 
 /**
  * What a terminal has printed so far. `end` counts every character ever printed,
@@ -147,15 +151,20 @@ export interface Engine {
   startTracking(id: string): Promise<void>;
   discard(id: string, path: string): Promise<void>;
   commit(id: string, message: string, paths: string[]): Promise<void>;
-  termOpen(id: string, cols: number, rows: number): Promise<TermHistory>;
-  termInput(id: string, data: string): Promise<void>;
-  termResize(id: string, cols: number, rows: number): Promise<void>;
+  /** A conversation's terminals, always at least one, and the shells a new one can use. */
+  termList(id: string): Promise<{ terminals: TerminalInfo[]; shells: string[] }>;
+  /** Add a terminal, with your usual shell unless you name another. `run` is typed for you once it starts. */
+  termNew(id: string, options?: { shell?: string; run?: string }): Promise<TerminalInfo>;
+  termOpen(id: string, terminalId: string, cols: number, rows: number): Promise<TermHistory>;
+  termInput(terminalId: string, data: string): Promise<void>;
+  termResize(terminalId: string, cols: number, rows: number): Promise<void>;
+  termClose(terminalId: string): Promise<void>;
 }
 
 export const ENGINE_METHODS = [
   'health', 'list', 'items', 'create', 'remove', 'rename', 'markRead', 'send', 'stop', 'answer',
   'setTrust', 'setModel', 'setEffort', 'agentInfo', 'findFiles', 'changes', 'startTracking', 'discard', 'commit',
-  'termOpen', 'termInput', 'termResize',
+  'termList', 'termNew', 'termOpen', 'termInput', 'termResize', 'termClose',
 ] as const satisfies readonly (keyof Engine)[];
 
 /** Things only the desktop shell can do. */

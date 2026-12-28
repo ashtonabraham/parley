@@ -4,13 +4,13 @@ Parley is an interface for Claude Code. It does not call a model itself: it runs
 
 ```
  Interface (React)            src/ui        sandboxed, no Node access
-        │  22 typed calls ↓   events ↑      src/shared/types.ts
+        │  25 typed calls ↓   events ↑      src/shared/types.ts
  Desktop shell (Electron)     src/main      windows, menus, notifications
         │
  Engine (plain Node)          src/core      knows nothing about Electron
         ├── claude            one process per active conversation, JSON over stdio
         ├── git               changes, discard, commit
-        ├── pty               one shell per conversation
+        ├── pty               shells, as many per conversation as you open
         └── JSON files        conversations and threads
 ```
 
@@ -34,7 +34,7 @@ Details that shaped it:
 
 **Color carries permission.** Messages apps made blue and green bubbles mean something. Here they answer the question that matters when you look back over an agent's work: what was it allowed to do when I said this? The mode is stored on each message, not looked up later.
 
-**Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed.
+**Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed. Terminals work the same way: they share one space with one in front, so a program running in another keeps its size and its screen. The tabs only appear once there are two.
 
 **Reviewed is a fingerprint, not a flag.** Ticking a file stores a hash of its diff. When the agent edits it again the hash no longer matches, and the tick clears itself. Commits are limited to files whose tick still holds, so you can't commit code you haven't seen by accident.
 
@@ -61,6 +61,7 @@ The agent's output is untrusted: it can repeat text from any file or web page it
 - The interface is sandboxed, with context isolation and a content security policy that allows only its own scripts.
 - Replies are sanitized after Markdown is rendered. Remote images become links, because loading one would tell its server that you'd read the message.
 - The main process accepts calls only from Parley's own page, and only the listed methods. The preview is a sandboxed frame, limited to addresses on this computer.
+- The interface picks a shell by name from the engine's short list. It can't name a program to run.
 - File paths from the interface are checked to be inside the project before anything is changed.
 
 ## Tests

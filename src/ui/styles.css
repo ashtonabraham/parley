@@ -90,6 +90,15 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .panel.stacked .panel-top { height: 38px; }
 .panel-top { height: 53px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 12px 0 18px; border-bottom: 0.5px solid var(--line); }
 .panel-top h2 { font-size: 14px; }
+.panel-top .menu-root { margin-left: auto; }
+.tabs { display: flex; gap: 2px; min-width: 0; margin: 0 6px 0 -8px; overflow-x: auto; scrollbar-width: none; }
+.tab { display: flex; align-items: center; flex: none; height: 26px; border-radius: 7px; color: var(--ink-2); font-size: 13px; }
+.tab:hover { background: var(--hover); }
+.tab:has([aria-pressed='true']) { background: var(--hover); color: var(--ink); font-weight: 500; }
+.tab button { height: 100%; padding: 0 2px 0 9px; border-radius: 7px; white-space: nowrap; }
+.tab .tab-close { display: grid; place-items: center; width: 20px; padding: 0; margin-right: 2px; opacity: 0; }
+.tab:is(:hover, :has([aria-pressed='true'])) .tab-close, .tab-close:focus-visible { opacity: 0.65; }
+.tab .tab-close:hover { opacity: 1; }
 
 /* ── Sidebar ────────────────────────────────────────────────────────────── */
 .sidebar-top { height: 53px; flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 12px 0 84px; }
@@ -339,7 +348,9 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 .commit input { flex: 1; min-width: 0; padding: 6px 11px; border-radius: 8px; background: var(--well); }
 
 /* ── Terminal and preview ───────────────────────────────────────────────── */
-.shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.shells { position: relative; flex: 1; min-height: 0; }
+.shell { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.shell.behind { visibility: hidden; }
 .xterm-box { flex: 1; min-height: 0; margin: 10px 4px 8px 14px; overflow: hidden; }
 .preview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .preview-bar { display: flex; align-items: center; gap: 4px; padding: 8px 10px; border-bottom: 0.5px solid var(--line); }
