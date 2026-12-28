@@ -1,9 +1,9 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ParleyEngine } from '../core/engine.ts';
 import { loginPath } from '../core/locate.ts';
-import { ENGINE_METHODS, type Conversation, type Engine, type EngineEvent } from '../shared/types.ts';
+import { ENGINE_METHODS, THEMES, type Conversation, type Engine, type EngineEvent, type Theme } from '../shared/types.ts';
 import { spawnPty } from './pty.ts';
 
 app.setName('Parley');
@@ -52,6 +52,18 @@ function createWindow(): void {
   void win.loadFile(path.join(__dirname, 'ui/index.html'));
 }
 
+// Electron passes the theme on to everything in the window: Parley's styles, the terminal and the preview.
+const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.json');
+function savedTheme(): Theme {
+  try { const { theme } = JSON.parse(readFileSync(settingsFile(), 'utf8')); return THEMES.includes(theme) ? theme : 'system'; } catch { return 'system'; }
+}
+function setTheme(theme: Theme): void {
+  if (!THEMES.includes(theme)) throw new Error('Unknown theme');
+  nativeTheme.themeSource = theme;
+  writeFileSync(`${settingsFile()}.tmp`, JSON.stringify({ theme }));
+  renameSync(`${settingsFile()}.tmp`, settingsFile());
+}
+
 function openExternal(url: string): void { if (/^https?:\/\//i.test(url)) void shell.openExternal(url); }
 
 // ── Bridge ───────────────────────────────────────────────────────────────────
@@ -76,6 +88,8 @@ handle('pick-folder', async () => {
   return res.filePaths[0] ?? null;
 });
 handle('open-external', openExternal);
+handle('theme', () => nativeTheme.themeSource);
+handle('set-theme', setTheme);
 handle('capture', async (r: Electron.Rectangle) => (await win!.webContents.capturePage({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) })).toPNG().toString('base64'));
 
 const known = new Map<string, Conversation['status']>();
@@ -112,7 +126,7 @@ function buildMenu(): void {
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 
-void app.whenReady().then(() => { buildMenu(); createWindow(); });
+void app.whenReady().then(() => { nativeTheme.themeSource = savedTheme(); buildMenu(); createWindow(); });
 starting.catch((err: Error) => { dialog.showErrorBox('Parley couldn’t start', err.message); app.exit(1); });
 app.on('activate', () => { if (!win && app.isReady()) reopen(); });
 app.on('second-instance', reopen);

@@ -90,6 +90,16 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .panel.stacked .panel-top { height: 38px; }
 .panel-top { height: 53px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 12px 0 18px; border-bottom: 0.5px solid var(--line); }
 .panel-top h2 { font-size: 14px; }
+.panel-top :is(h2, .tabs) { margin-right: auto; }
+.tabs { display: flex; gap: 2px; min-width: 0; margin-left: -8px; padding-right: 6px; overflow-x: auto; scrollbar-width: none; }
+.tab { display: flex; align-items: center; flex: none; height: 26px; border-radius: 7px; color: var(--ink-2); font-size: 13px; }
+.tab:hover { background: var(--hover); }
+.tab:has([aria-pressed='true']) { background: var(--hover); color: var(--ink); font-weight: 500; }
+.tab.on-show { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.tab button { height: 100%; padding: 0 2px 0 9px; border-radius: 7px; white-space: nowrap; }
+.tab .tab-close { display: grid; place-items: center; width: 20px; padding: 0; margin-right: 2px; opacity: 0; }
+.tab:is(:hover, :has([aria-pressed='true'])) .tab-close, .tab-close:focus-visible { opacity: 0.65; }
+.tab .tab-close:hover { opacity: 1; }
 
 /* ── Sidebar ────────────────────────────────────────────────────────────── */
 .sidebar-top { height: 53px; flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 12px 0 84px; }
@@ -100,7 +110,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .search button { position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; transform: translateX(calc(100cqw - 30px)); transition: transform var(--glide); }
 .search.open button { transform: none; }
 .search:not(.open):hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 12%, transparent); }
-.search::after { content: ''; position: absolute; inset: 0; border-radius: 15px; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tint) 65%, transparent); pointer-events: none; opacity: 0; transition: opacity 0.1s; }
+/* This ring covers the whole field. Left to inherit "drag", it would turn every click there into moving the window. */
+.search::after { content: ''; -webkit-app-region: initial; position: absolute; inset: 0; border-radius: 15px; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tint) 65%, transparent); pointer-events: none; opacity: 0; transition: opacity 0.1s; }
 .search.open::after { opacity: 1; transition: opacity 0.18s 0.22s; }
 .search button:focus-visible { outline-offset: -3px; }
 .search input { position: absolute; inset: 0; width: 100%; padding: 0 12px 0 30px; color: var(--ink); opacity: 0; visibility: hidden; transform: translateX(calc(100cqw - 30px)); transition: transform var(--glide), opacity 0.14s, visibility 0s 0.14s; }
@@ -108,6 +119,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .drag .search:not(.open) input { -webkit-app-region: drag; }
 .search input::-webkit-search-cancel-button { display: none; }
 .sidebar ul { overflow-y: auto; flex: 1; padding: 0 8px 12px; }
+.sidebar-foot { flex: none; padding: 6px 12px 10px; }
 .sidebar > .empty { position: absolute; top: 60px; width: 292px; }
 .row { position: relative; border-radius: 11px; }
 .row:hover { background: var(--hover); }
@@ -339,7 +351,15 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 .commit input { flex: 1; min-width: 0; padding: 6px 11px; border-radius: 8px; background: var(--well); }
 
 /* ── Terminal and preview ───────────────────────────────────────────────── */
-.shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.shells { position: relative; flex: 1; min-height: 0; container: shells / inline-size; }
+.shell { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.shell.behind { visibility: hidden; }
+.split .shell { bottom: 50%; }
+.split .shell.second { top: 50%; bottom: 0; border-top: 0.5px solid var(--line); }
+@container shells (min-width: 640px) {
+  .split .shell { bottom: 0; right: 50%; }
+  .split .shell.second { top: 0; right: 0; left: 50%; border-top: 0; border-left: 0.5px solid var(--line); }
+}
 .xterm-box { flex: 1; min-height: 0; margin: 10px 4px 8px 14px; overflow: hidden; }
 .preview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .preview-bar { display: flex; align-items: center; gap: 4px; padding: 8px 10px; border-bottom: 0.5px solid var(--line); }

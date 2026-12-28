@@ -111,6 +111,107 @@ test('terminal: a server started there appears in the preview', { skip }, async 
   for (const name of ['Terminal', 'Preview']) await page.getByRole('button', { name: `Close ${name}` }).click();
 });
 
+test('several terminals: pick a shell, switch without losing anything, close', { skip }, async () => {
+  const panel = page.getByRole('region', { name: 'Terminal', exact: true });
+  const tab = (name: string) => panel.getByRole('button', { name, exact: true });
+  const screen = page.locator('.shell:not(.behind) .xterm-rows');
+  const focused = () => page.locator('.shell:not(.behind) .xterm.focus').waitFor();
+  const add = async (shell: RegExp, name: string) => { await tab('New terminal').click(); await page.getByRole('menuitem', { name: shell }).click(); await tab(name).waitFor(); await focused(); };
+  await page.getByRole('button', { name: /^Terminal/ }).click();
+  await panel.getByRole('heading', { name: 'Terminal' }).waitFor(); // One terminal needs no tabs.
+  await focused();
+  await page.keyboard.type('echo first-$((40+2))\n');
+  await screen.getByText('first-42', { exact: true }).waitFor();
+
+  await tab('New terminal').click();
+  assert.deepEqual(await page.getByRole('menuitem').locator('b').allTextContents(), ['bash', 'zsh']);
+  await shot('4a-pick-a-shell');
+  await page.keyboard.press('Escape');
+  await add(/^zsh/, 'zsh');
+  assert.equal(await tab('zsh').getAttribute('aria-pressed'), 'true');
+  await screen.getByText(/[%$#]/).first().waitFor();
+  await page.keyboard.type('echo "in ${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}"\n'); // It has the keyboard already.
+  await screen.getByText('in zsh', { exact: true }).waitFor();
+  await add(/^bash/, 'bash 2');
+  await screen.getByText(/[$#]/).first().waitFor();
+  await page.keyboard.type('echo "in ${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}"\n');
+  await screen.getByText('in bash', { exact: true }).waitFor();
+  await shot('4b-terminals');
+
+  await tab('bash').click();
+  await focused();
+  await screen.getByText('first-42', { exact: true }).waitFor();
+  await page.keyboard.type('echo back-$((40+3))\n');
+  await screen.getByText('back-43', { exact: true }).waitFor();
+
+  // Hiding the panel keeps them all, and which one was in front.
+  await page.getByRole('button', { name: 'Close Terminal' }).click();
+  await page.getByRole('button', { name: /^Terminal/ }).click();
+  await screen.getByText('back-43', { exact: true }).waitFor();
+  assert.equal(await page.locator('.tab').count(), 3);
+
+  // Leaving a shell closes its tab and moves the keyboard to the next one.
+  await tab('zsh').click();
+  await focused();
+  await page.keyboard.type('exit\n');
+  await tab('zsh').waitFor({ state: 'detached' });
+  await focused();
+  await page.keyboard.type('echo next-$((40+4))\n');
+  await screen.getByText('next-44', { exact: true }).waitFor();
+  await tab('Close bash 2').click();
+  await panel.getByRole('heading', { name: 'Terminal' }).waitFor();
+  await screen.getByText('back-43', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Close Terminal' }).click();
+});
+
+test('two terminals at once: both on show, stacked or side by side, back to one when half closes', { skip }, async () => {
+  const panel = page.getByRole('region', { name: 'Terminal', exact: true });
+  const button = (name: string) => panel.getByRole('button', { name, exact: true });
+  const half = (which: 'first' | 'second') => page.locator(`.shell.${which}`);
+  const add = async (name: string) => { await button('New terminal').click(); await page.getByRole('menuitem', { name: /^bash/ }).click(); await button(name).waitFor(); await page.locator('.shell:not(.behind) .xterm.focus').waitFor(); };
+  const typeIn = async (which: 'first' | 'second', word: string) => { await half(which).locator('.xterm.focus').waitFor(); await page.keyboard.type(`echo ${word}-$((40+2))\n`); await half(which).getByText(`${word}-42`, { exact: true }).waitFor(); };
+  await page.getByRole('button', { name: /^Terminal/ }).click();
+  await page.locator('.shell .xterm.focus').waitFor();
+  assert.equal(await button('Show two at once').count(), 0); // Nothing to split yet.
+  await add('bash 2');
+  await button('Show two at once').click();
+  await typeIn('second', 'right');
+  await half('first').locator('.xterm').click(); // Clicking into the other half moves you there.
+  await typeIn('first', 'left');
+  assert.equal(await button('bash').getAttribute('aria-pressed'), 'true');
+  await half('second').getByText('right-42', { exact: true }).waitFor();
+  await shot('4c-two-at-once');
+
+  const box = async (which: 'first' | 'second') => (await half(which).boundingBox())!;
+  const columns = () => half('first').locator('.xterm-rows').evaluate((e) => e.clientWidth);
+  let [a, b] = [await box('first'), await box('second')];
+  assert.ok(Math.abs(a.x - b.x) < 1 && Math.abs(a.y + a.height - b.y) < 1, 'one above the other in a narrow panel');
+  assert.ok(Math.abs(b.y + b.height - 840) < 1, 'together they reach the bottom of the window');
+  const narrow = await columns();
+  await page.setViewportSize({ width: 1728, height: 900 });
+  const edge = (await page.getByRole('separator', { name: 'Resize panels' }).boundingBox())!;
+  await page.mouse.move(edge.x + 4, 400);
+  await page.mouse.down();
+  await page.mouse.move(edge.x - 396, 400, { steps: 4 });
+  await page.mouse.up();
+  [a, b] = [await box('first'), await box('second')];
+  assert.ok(Math.abs(a.y - b.y) < 1 && Math.abs(a.x + a.width - b.x) < 1, 'side by side in a wide one');
+  assert.ok(await columns() < narrow, 'the terminal fits its half');
+  await shot('4d-side-by-side');
+  await page.setViewportSize({ width: 1320, height: 840 });
+
+  // Another terminal takes the half you're in. Closing a half leaves the other with all the space.
+  await add('bash 3');
+  await typeIn('first', 'third');
+  await half('second').getByText('right-42', { exact: true }).waitFor();
+  await button('Close bash 3').click();
+  await page.locator('.shells:not(.split)').waitFor();
+  await page.locator('.shell:not(.behind)').getByText('right-42', { exact: true }).waitFor();
+  await button('Close bash 2').click();
+  await panel.getByRole('heading', { name: 'Terminal' }).waitFor();
+  await page.getByRole('button', { name: 'Close Terminal' }).click();
+});
+
 test('questions are answered with one tap', { skip }, async () => {
   await say('How should we keep recipes?');
   await page.getByRole('button', { name: /In the browser/ }).waitFor();
@@ -288,6 +389,22 @@ test('all three panels at once: stacked, side by side when there is room, withou
   await page.keyboard.press('Control+c');
   await page.getByRole('button', { name: 'Show all' }).click();
   assert.equal(await page.locator('.inspector').count(), 0);
+});
+
+test('every menu opens inside the window, even at its smallest', { skip }, async () => {
+  const seen: string[] = [];
+  for (const size of [{ width: 720, height: 480 }, { width: 1320, height: 840 }]) {
+    await page.setViewportSize(size);
+    for (const trigger of await page.locator('main [aria-haspopup=menu], .sidebar-top [aria-haspopup=menu]').all()) {
+      const name = (await trigger.getAttribute('aria-label'))!;
+      await trigger.click();
+      const box = (await page.getByRole('menu').boundingBox())!;
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `${name} is cut off at ${size.width} wide`);
+      seen.push(name);
+      await page.keyboard.press('Escape');
+    }
+  }
+  assert.ok(seen.includes('New conversation') && seen.includes('Model'));
 });
 
 test('everything clickable shows the pointing hand', { skip }, async () => {

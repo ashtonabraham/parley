@@ -6,9 +6,20 @@ import { test } from 'node:test';
 import { readLines } from '../src/core/agent.ts';
 import { describeAlways, describeTool, shortPath, titleFrom } from '../src/core/describe.ts';
 import { Store } from '../src/core/store.ts';
-import { findServer, Terminals } from '../src/core/terminal.ts';
-import type { Conversation } from '../src/shared/types.ts';
+import { findServer, findShells, Terminals, type SpawnPty } from '../src/core/terminal.ts';
+import type { Conversation, EngineEvent } from '../src/shared/types.ts';
 import { tempDir } from './support/claude-env.ts';
+
+function fakeTerminals() {
+  const ptys: { shell: string; typed: string; killed: boolean; print: (s: string) => void; exit: () => void }[] = [];
+  const events: EngineEvent[] = [];
+  const spawn: SpawnPty = ({ shell }) => {
+    const p = { shell, typed: '', killed: false, print: (_: string) => {}, exit: () => {} };
+    ptys.push(p);
+    return { onData: (fn) => { p.print = fn; }, onExit: (fn) => { p.exit = fn; }, write: (d) => { p.typed += d; }, resize: () => {}, kill: () => { p.killed = true; } };
+  };
+  return { terms: new Terminals(spawn, ['/bin/zsh', '/bin/bash'], (e) => events.push(e)), ptys, events };
+}
 
 test('lines survive being split mid-character', async () => {
   const s = new PassThrough();
@@ -28,14 +39,55 @@ test('finds dev servers in real terminal output', () => {
 });
 
 test('reopening a terminal gives its history, with a position to continue from', () => {
-  let print = (_: string) => {};
-  const ends: number[] = [];
-  const terms = new Terminals(() => ({ onData: (fn) => { print = fn; }, onExit: () => {}, write: () => {}, resize: () => {}, kill: () => {} }), (e) => { if (e.type === 'term-data') ends.push(e.end); });
-  assert.deepEqual(terms.start('a', '/', {}, 80, 24), { text: '', end: 0 });
-  print('$ ');
-  print('ls\n');
-  assert.deepEqual(terms.start('a', '/', {}, 80, 24), { text: '$ ls\n', end: 5 });
-  assert.deepEqual(ends, [2, 5]);
+  const { terms, ptys, events } = fakeTerminals();
+  const { id } = terms.add('talk');
+  assert.deepEqual(terms.start(id, '/', {}, 80, 24), { text: '', end: 0 });
+  ptys[0]!.print('$ ');
+  ptys[0]!.print('ls\n');
+  assert.deepEqual(terms.start(id, '/', {}, 80, 24), { text: '$ ls\n', end: 5 });
+  assert.deepEqual(events.flatMap((e) => (e.type === 'term-data' ? [e.end] : [])), [2, 5]);
+  assert.equal(ptys.length, 1);
+});
+
+test('a conversation can have several terminals, each with its own shell and output', () => {
+  const { terms, ptys, events } = fakeTerminals();
+  const names = () => terms.list('talk').map((t) => t.name);
+  const [zsh, bash, again] = [terms.add('talk'), terms.add('talk', { shell: 'bash' }), terms.add('talk', { shell: 'zsh', run: 'claude auth login' })];
+  const other = terms.add('elsewhere');
+  assert.deepEqual(names(), ['zsh', 'bash', 'zsh 2']);
+  assert.equal(other.name, 'zsh', 'names only need to differ within a conversation');
+  assert.throws(() => terms.add('talk', { shell: '/tmp/evil' }), /isn’t available/);
+
+  for (const t of [zsh, bash, again, other]) terms.start(t.id, '/', {}, 80, 24);
+  assert.deepEqual(ptys.map((p) => p.shell), ['/bin/zsh', '/bin/bash', '/bin/zsh', '/bin/zsh']);
+  assert.deepEqual(ptys.map((p) => p.typed), ['', '', 'claude auth login\r', '']);
+  ptys[1]!.print('only bash');
+  assert.equal(terms.start(zsh.id, '/', {}, 80, 24).text, '');
+  assert.equal(terms.start(bash.id, '/', {}, 80, 24).text, 'only bash');
+
+  // Leaving one of several closes it. Leaving the last one keeps its place, ready to start over.
+  ptys[2]!.exit();
+  assert.deepEqual(names(), ['zsh', 'bash']);
+  terms.close(zsh.id);
+  assert.ok(ptys[0]!.killed);
+  assert.ok(!events.some((e) => e.type === 'term-exit'));
+  ptys[1]!.exit();
+  assert.deepEqual(names(), ['bash']);
+  assert.deepEqual(events.at(-1), { type: 'term-exit', terminalId: bash.id });
+  assert.deepEqual(terms.start(bash.id, '/', {}, 80, 24), { text: '', end: 0 });
+  assert.equal(ptys.at(-1)!.shell, '/bin/bash');
+
+  terms.closeAll('talk');
+  assert.deepEqual([names(), terms.list('elsewhere').length], [[], 1]);
+});
+
+test('your own shell is offered first, and nothing twice', () => {
+  const dir = tempDir('shells');
+  const mine = path.join(dir, 'bash');
+  writeFileSync(mine, '');
+  assert.equal(findShells(mine)[0], mine);
+  assert.equal(findShells(mine).filter((p) => path.basename(p) === 'bash').length, 1);
+  assert.ok(!findShells(path.join(dir, 'gone')).includes(path.join(dir, 'gone')));
 });
 
 test('describes tools in plain words', () => {

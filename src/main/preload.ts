@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { ENGINE_METHODS, type Bridge, type EngineEvent } from '../shared/types.ts';
+import { ENGINE_METHODS, type Bridge, type EngineEvent, type Theme } from '../shared/types.ts';
 
 async function call(channel: string, ...args: unknown[]): Promise<unknown> {
   const reply = await ipcRenderer.invoke(channel, ...args);
@@ -16,6 +16,8 @@ const bridge: Bridge = {
     openExternal: (url) => call('open-external', url) as Promise<void>,
     capture: (rect) => call('capture', rect) as Promise<string | null>,
     pathForFile: (file) => webUtils.getPathForFile(file),
+    theme: () => call('theme') as Promise<Theme>,
+    setTheme: (theme) => call('set-theme', theme) as Promise<void>,
     canCapture: true,
   },
   onEvent(fn) {

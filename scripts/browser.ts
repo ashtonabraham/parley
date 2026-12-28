@@ -37,8 +37,8 @@ while True:
         elif f==3: size(fd,d.decode().strip().split('\\n')[-1])
         else: os.write(1,d)
 `;
-const pythonPty: SpawnPty = ({ cwd, env, cols, rows }) => {
-  const child = spawn('python3', ['-c', PTY, env.SHELL || '/bin/sh', `${cols} ${rows}`], { cwd, env, stdio: ['pipe', 'pipe', 'inherit', 'pipe'] });
+const pythonPty: SpawnPty = ({ shell, cwd, env, cols, rows }) => {
+  const child = spawn('python3', ['-c', PTY, shell, `${cols} ${rows}`], { cwd, env, stdio: ['pipe', 'pipe', 'inherit', 'pipe'] });
   const control = child.stdio[3] as import('node:stream').Writable;
   for (const s of [child.stdin!, control]) s.on('error', () => {});
   child.stdout!.setEncoding('utf8');
@@ -64,7 +64,7 @@ export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?:
     };
     window.parley = {
       engine: Object.fromEntries(${JSON.stringify(ENGINE_METHODS)}.map((m) => [m, (...args) => post(m, args)])),
-      shell: { pickFolder: () => post('pick', []), openExternal: async (u) => { window.open(u, '_blank', 'noopener'); }, capture: async () => null, pathForFile: () => '', canCapture: false },
+      shell: { pickFolder: () => post('pick', []), openExternal: async (u) => { window.open(u, '_blank', 'noopener'); }, capture: async () => null, pathForFile: () => '', theme: async () => null, setTheme: async () => {}, canCapture: false },
       onEvent(fn) { const s = new EventSource('/events?token=${token}'); s.onmessage = (e) => fn(JSON.parse(e.data)); return () => s.close(); },
     };`;
 
@@ -90,6 +90,7 @@ export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?:
       return;
     }
     if (url.pathname === '/shim.js') { res.writeHead(200, { 'content-type': 'text/javascript' }).end(shim); return; }
+    if (url.pathname === '/favicon.ico') { res.writeHead(204).end(); return; } // Chrome asks; there isn't one.
     const name = url.pathname === '/' ? 'index.html' : path.basename(url.pathname);
     try {
       let body: string | Buffer = await readFile(path.join(ui, name));

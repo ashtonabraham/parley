@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Conversation } from '../shared/types.ts';
+import type { Conversation, Theme } from '../shared/types.ts';
 import { Avatar, ContextMenu, Icon, listTime, Menu, projectName, RenameField, type MenuOption } from './bits.tsx';
-import { attempt, engine, newConversation, select, useStore } from './store.ts';
+import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
 
 export function NewButton({ children, className, label = 'New conversation' }: { children: React.ReactNode; className: string; label?: string }) {
   const conversations = useStore((s) => s.conversations);
@@ -9,7 +9,7 @@ export function NewButton({ children, className, label = 'New conversation' }: {
     .map((cwd) => ({ value: cwd, label: projectName(cwd), about: cwd, lead: <Avatar cwd={cwd} size={26} /> })), [conversations]);
   if (!recent.length) return <button type="button" className={className} aria-label={label} title={label} onClick={() => void newConversation()}>{children}</button>;
   return (
-    <Menu label={label} className={className} align="end" options={[...recent, { value: '', label: 'Choose another folder…', lead: <span className="menu-icon"><Icon name="folder" /></span> }]}
+    <Menu label={label} className={className} options={[...recent, { value: '', label: 'Choose another folder…', lead: <span className="menu-icon"><Icon name="folder" /></span> }]}
       onPick={(cwd) => void newConversation(cwd || undefined)}>{children}</Menu>
   );
 }
@@ -56,6 +56,19 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
 
 export const Dots = () => <span className="dots" aria-hidden="true"><i /><i /><i /></span>;
 
+const THEME_OPTIONS: (MenuOption & { value: Theme })[] = [{ value: 'system', label: 'Match this Mac' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }];
+
+function ThemeMenu() {
+  const [theme, setTheme] = useState<Theme | null>(null);
+  useEffect(() => { void shell.theme().then(setTheme); }, []);
+  if (!theme) return null;
+  return (
+    <div className="sidebar-foot">
+      <Menu label="Light or dark" className="icon-btn" up value={theme} options={THEME_OPTIONS} onPick={(v) => { setTheme(v as Theme); void attempt(shell.setTheme(v as Theme)); }}><Icon name="theme" /></Menu>
+    </div>
+  );
+}
+
 export function Sidebar() {
   const conversations = useStore((s) => s.conversations);
   const selected = useStore((s) => s.selected);
@@ -81,6 +94,7 @@ export function Sidebar() {
       </div>
       <ul>{shown.map((c) => <Row key={c.id} c={c} selected={c.id === selected} />)}</ul>
       {q && !shown.length && <p className="empty">Nothing matches “{query}”.</p>}
+      <ThemeMenu />
     </nav>
   );
 }

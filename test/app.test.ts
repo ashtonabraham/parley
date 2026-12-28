@@ -1,7 +1,7 @@
 // The actual desktop app: Electron, its bridge and the native terminal.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +32,7 @@ before(async () => {
   const project = makeProject(tempDir('proj'));
   mock = await startMock(agent(project), { title });
   env = { ...mockEnv(mock.url), DISPLAY: process.env.DISPLAY ?? '', XAUTHORITY: process.env.XAUTHORITY ?? '' } as Record<string, string>;
-  app = await launcher!.launch({ executablePath: electron!, args, env });
+  app = await launcher!.launch({ executablePath: electron!, args, env, colorScheme: null }); // Playwright would force light.
   await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, project);
   page = await app.firstWindow();
 });
@@ -60,6 +60,68 @@ test('you can type in the terminal straight away, and after clicking elsewhere a
   await page.locator('.xterm').click();
   await page.keyboard.type('echo second-$((40+3))\n');
   await page.locator('.xterm-rows').getByText('second-43', { exact: true }).waitFor();
+});
+
+test('a second terminal can use the other shell, next to the first', { skip }, async () => {
+  const front = page.locator('.shell:not(.behind)');
+  await page.getByRole('button', { name: 'New terminal' }).click();
+  await page.getByRole('menuitem', { name: 'zsh' }).click();
+  await page.getByRole('button', { name: 'zsh', exact: true }).waitFor();
+  await front.locator('.xterm.focus').waitFor();
+  await page.keyboard.type('echo "in ${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}"\n');
+  await front.getByText('in zsh', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Close zsh' }).click();
+  await front.locator('.xterm-rows').getByText('second-43', { exact: true }).waitFor();
+});
+
+test('no button in the title bar is lost to moving the window', { skip }, async () => {
+  await page.getByRole('button', { name: 'New terminal' }).click();
+  await page.getByRole('menuitem', { name: 'zsh' }).click();
+  await page.getByRole('button', { name: 'zsh', exact: true }).waitFor();
+  // The window takes these clicks before the page sees them, which Playwright's clicks skip. So work out
+  // what it would do: every box is marked drag, no-drag or neither, and where they overlap the last one wins.
+  const { checked, lost } = await page.evaluate(() => {
+    const boxes: { r: DOMRect; drag: boolean }[] = [];
+    const add = (el: Element, pseudo?: string) => {
+      const css = getComputedStyle(el, pseudo);
+      const region = css.getPropertyValue('-webkit-app-region');
+      if (css.visibility === 'visible' && region !== 'none' && (!pseudo || css.content !== 'none')) boxes.push({ r: el.getBoundingClientRect(), drag: region === 'drag' });
+    };
+    const walk = (el: Element) => { add(el); add(el, '::before'); for (const child of el.children) walk(child); add(el, '::after'); };
+    const bars = [...document.querySelectorAll('.drag')];
+    bars.forEach(walk);
+    const buttons = bars.flatMap((bar) => [...bar.querySelectorAll('button')]);
+    const taken = (b: Element) => { const r = b.getBoundingClientRect(); const [x, y] = [r.x + r.width / 2, r.y + r.height / 2]; return boxes.findLast((o) => x > o.r.left && x < o.r.right && y > o.r.top && y < o.r.bottom)?.drag; };
+    const name = (b: Element) => b.getAttribute('aria-label') ?? b.textContent;
+    return { checked: buttons.map(name), lost: buttons.filter(taken).map(name) };
+  });
+  for (const name of ['Search', 'New conversation', 'Terminal', 'zsh', 'Show two at once', 'Close Terminal']) assert.ok(checked.includes(name), `${name} is in a title bar`);
+  assert.deepEqual(lost, []);
+  await page.getByRole('button', { name: 'Close zsh' }).click();
+});
+
+test('light and dark can be chosen, reach the terminal, and are remembered', { skip }, async () => {
+  const isDark = (p: Page) => p.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  const background = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).backgroundColor);
+  const pick = async (name: string) => {
+    await page.getByRole('button', { name: 'Light or dark' }).click();
+    await page.getByRole('menuitemradio', { name }).click();
+  };
+  for (const [name, dark, main, terminal] of [['Dark', true, 'rgb(30, 30, 31)', 'rgb(30, 30, 30)'], ['Light', false, 'rgb(255, 255, 255)', 'rgb(255, 255, 255)']] as const) {
+    await pick(name);
+    await page.waitForFunction((want) => matchMedia('(prefers-color-scheme: dark)').matches === want, dark);
+    assert.equal(await background('main'), main);
+    await page.waitForFunction((want) => getComputedStyle(document.querySelector('.xterm-viewport')!).backgroundColor === want || getComputedStyle(document.querySelector('.xterm-scrollable-element')!).backgroundColor === want, terminal);
+  }
+  assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'settings.json'), 'utf8')), { theme: 'light' });
+
+  // A fresh start opens in the saved choice, here the opposite of what this Mac uses.
+  await pick('Match this Mac');
+  const theme = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors) ? 'light' : 'dark';
+  const saved = tempDir('userdata');
+  writeFileSync(path.join(saved, 'settings.json'), JSON.stringify({ theme }));
+  const next = await launcher!.launch({ executablePath: electron!, args: [copy, '--no-sandbox', `--user-data-dir=${saved}`], env, colorScheme: null });
+  try { assert.equal(await isDark(await next.firstWindow()), theme === 'dark'); } finally { await next.close(); }
 });
 
 test('the preview screenshot button attaches a picture', { skip }, async () => {
