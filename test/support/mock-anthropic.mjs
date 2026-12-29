@@ -37,6 +37,7 @@ function stream(res, model, blocks, delay) {
 export function startMock(reply, { delay = 2, port = 0, title = () => 'A named conversation' } = {}) {
   const requests = [];
   const names = []; // Kept apart, so requests.at(-1) is always the conversation.
+  let ready = Promise.resolve();
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => (raw += c));
@@ -54,10 +55,12 @@ export function startMock(reply, { delay = 2, port = 0, title = () => 'A named c
       const text = parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
       const results = parts.filter((p) => p.type === 'tool_result');
       const blocks = naming ? [{ type: 'text', text: JSON.stringify({ title: title(text) }) }] : reply(body, text, results);
-      if (body.stream) return stream(res, body.model, blocks, delay);
+      if (body.stream) { void (naming ? Promise.resolve() : ready).then(() => stream(res, body.model, blocks, delay)); return; }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ id: 'msg_mock', type: 'message', role: 'assistant', model: body.model, content: blocks, stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }));
     });
   });
-  return new Promise((ok) => server.listen(port, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, requests, names, close: () => server.close() })));
+  return new Promise((ok) => server.listen(port, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, requests, names, close: () => server.close(),
+    /** Keep replies back, as if it were still thinking, until you call what this returns. */
+    hold: () => { let go; ready = new Promise((ok) => { go = ok; }); return () => go(); } })));
 }

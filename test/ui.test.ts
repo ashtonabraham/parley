@@ -303,6 +303,44 @@ test('replies cannot run code in the app', { skip }, async () => {
   await idle();
 });
 
+test('three dots while Claude thinks, in a bubble that then grows into the reply', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // Note the newest bubble each time the window is drawn.
+  await page.evaluate(() => {
+    type Row = { at: number; bubble: number; dots: boolean; words: string; width: number; height: number };
+    const rows: Row[] = [], seen: Element[] = [], old = document.querySelectorAll('.theirs').length;
+    const note = () => {
+      const bubble = [...document.querySelectorAll('.theirs')].slice(old).at(-1)?.querySelector('.bubble');
+      if (bubble) {
+        if (!seen.includes(bubble)) seen.push(bubble);
+        const { width, height } = bubble.getBoundingClientRect(), words = bubble.querySelector('.md')?.textContent ?? '';
+        rows.push({ at: performance.now(), bubble: seen.indexOf(bubble), dots: !words && !!bubble.querySelector('.dots'), words, width, height });
+      }
+      if (!('enough' in window)) requestAnimationFrame(note);
+    };
+    Object.assign(window, { rows });
+    note();
+  });
+  const answer = mock.hold();
+  await say('What can you do?');
+  await page.waitForFunction(() => (window as unknown as { rows: { dots: boolean }[] }).rows.at(-1)?.dots);
+  answer();
+  await page.waitForFunction(() => (window as unknown as { rows: { words: string }[] }).rows.at(-1)?.words.includes('like to change?'));
+  await idle();
+  await page.waitForFunction(() => !document.querySelector('[data-growing], .dots'));
+  const rows = await page.evaluate(() => { Object.assign(window, { enough: true }); return (window as unknown as { rows: { at: number; bubble: number; dots: boolean; words: string; width: number; height: number }[] }).rows; });
+  const dots = rows.filter((r) => r.dots && r.bubble === 0), reply = rows.filter((r) => r.words), end = rows.at(-1)!;
+  assert.ok(dots.length > 0 && reply.length > 3);
+  assert.ok(reply.every((r) => r.bubble === 0), 'the dots and the reply are the same bubble');
+  assert.equal(dots[0]!.height, end.height, 'the dots’ bubble is as tall as one line of words');
+  assert.ok(end.width > dots[0]!.width * 3);
+  assert.ok(reply[0]!.width < dots[0]!.width + (end.width - dots[0]!.width) * 0.3, `it starts from the size of the dots: ${reply.map((r) => Math.round(r.width)).join(' ')}`);
+  assert.ok(reply.every((r, i) => !i || r.width >= reply[i - 1]!.width - 0.5), 'and only ever grows');
+  // It's "working" for a moment longer than it's talking. That's no reason for another bubble.
+  const talked = (reply.findLast((r, i) => i && r.words !== reply[i - 1]!.words) ?? reply[0]!).at;
+  assert.ok(!rows.some((r) => r.bubble > 0 && r.at < talked + 500), 'no dots flash up after the last words');
+});
+
 test('reading back is not interrupted by new text; the globe turns until you stop it', { skip }, async () => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await say('tell me a long story');

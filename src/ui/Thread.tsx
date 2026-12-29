@@ -1,7 +1,7 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
+import { createRef, memo, PureComponent, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { AgentItem, AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
 import { FOLDER } from '../shared/types.ts';
-import { Icon, threadTime, TRUST } from './bits.tsx';
+import { Icon, stillness, threadTime, TRUST } from './bits.tsx';
 import { highlight, languageOf, Markdown } from './markdown.tsx';
 import { Dots } from './Sidebar.tsx';
 import { attempt, engine, runInTerminal, useStore } from './store.ts';
@@ -201,10 +201,92 @@ function Questions({ id, item }: { id: string; item: QuestionItem }) {
   );
 }
 
-function View({ id, item, tail }: { id: string; item: Exclude<Item, ToolItem>; tail: boolean }) {
+/** How hard a bubble is pulled to its new size: higher is quicker. */
+const PULL = 26;
+
+/**
+ * What the agent says. Until there are words it's three dots, and then the same
+ * bubble grows to fit them as they come. (A class, because only a class can
+ * look at the bubble just before it changes.)
+ */
+class Reply extends PureComponent<{ text: string; tail: boolean }, { dots: boolean }> {
+  static getDerivedStateFromProps({ text }: { text: string }) { return text.trim() ? null : { dots: true }; }
+  override state = { dots: false };
+  box = createRef<HTMLDivElement>();
+  /** While it's growing: how big it is, how fast that's changing, how big it needs to be, and how much of that is padding. */
+  size: Record<'width' | 'height', { now: number; speed: number; to: number; padding: number }> | undefined;
+  frame = 0;
+  last = 0;
+  leaving = 0;
+
+  override getSnapshotBeforeUpdate(): DOMRect { return this.box.current!.getBoundingClientRect(); }
+
+  override componentDidUpdate(prev: { text: string }, _: unknown, before: DOMRect): void {
+    const box = this.box.current!, words = box.querySelector<HTMLElement>('.md');
+    if (!words || prev.text === this.props.text) return;
+    if (stillness.matches || document.hidden) { this.settle(); this.setState({ dots: false }); return; }
+    if (!prev.text.trim()) {
+      box.querySelector('.dots')?.animate({ opacity: [1, 0] }, { duration: 100, fill: 'forwards' });
+      words.animate({ opacity: [0, 1] }, { delay: 60, duration: 180, easing: 'ease-out', fill: 'backwards' });
+      this.leaving = window.setTimeout(() => { this.setState({ dots: false }); }, 120);
+    }
+    // The words are laid out once, at the size they need, so they never re-wrap as the bubble catches up.
+    const size = this.size;
+    this.settle();
+    const after = box.getBoundingClientRect(), inside = words.getBoundingClientRect();
+    if (!size && after.width === before.width && after.height === before.height) return;
+    const side = (name: 'width' | 'height') => ({ now: before[name], speed: size?.[name].speed ?? 0, to: after[name], padding: after[name] - inside[name] });
+    this.size = { width: side('width'), height: side('height') };
+    words.style.width = `${inside.width}px`;
+    box.dataset.growing = '';
+    this.draw();
+    if (!size) this.last = performance.now();
+    this.frame = requestAnimationFrame(this.grow);
+  }
+
+  /** A spring that never overshoots. It keeps its speed when more words come, so there's one smooth movement and not one for each. */
+  grow = (time: number): void => {
+    const t = Math.min(Math.max(time - this.last, 0), 32) / 1000, fade = Math.exp(-PULL * t); // After a hiccup it carries on, and doesn't jump.
+    this.last = time;
+    for (const s of Object.values(this.size!)) {
+      const away = s.now - s.to, push = (s.speed + PULL * away) * t;
+      s.now = s.to + (away + push) * fade;
+      s.speed = (s.speed - PULL * push) * fade;
+    }
+    if (Object.values(this.size!).every((s) => Math.abs(s.now - s.to) < 0.3 && Math.abs(s.speed) < 12)) { this.settle(); return; }
+    this.draw();
+    this.frame = requestAnimationFrame(this.grow);
+  };
+
+  /** Words it hasn't reached yet fade out towards its edge. The closer it gets to its new size, the narrower the fade. */
+  draw(): void {
+    const box = this.box.current!, { width, height } = this.size!;
+    const fade = (s: typeof width, way: string) => { const edge = s.now - s.padding; return `linear-gradient(to ${way}, #000 ${edge - Math.min(Math.max(s.to - s.now, 0), 32)}px, transparent ${edge}px)`; };
+    box.style.width = `${width.now}px`;
+    box.style.height = `${height.now}px`;
+    box.querySelector<HTMLElement>('.md')!.style.maskImage = `${fade(width, 'right')}, ${fade(height, 'bottom')}`;
+  }
+
+  /** Done growing: back to being as big as what's in it. */
+  settle(): void {
+    cancelAnimationFrame(this.frame);
+    this.size = undefined;
+    const box = this.box.current!;
+    delete box.dataset.growing;
+    for (const e of [box, box.querySelector('.md')]) e?.removeAttribute('style');
+  }
+
+  override componentWillUnmount(): void { cancelAnimationFrame(this.frame); window.clearTimeout(this.leaving); }
+
+  override render() {
+    const { text, tail } = this.props;
+    return <div className="theirs"><div ref={this.box} className={`bubble ${tail ? 'tail' : ''}`}>{text.trim() && <Markdown text={text} />}{this.state.dots && <Dots />}</div></div>;
+  }
+}
+
+function View({ id, item, tail }: { id: string; item: Exclude<Item, ToolItem | AgentItem>; tail: boolean }) {
   switch (item.kind) {
     case 'user': return <Bubble item={item} tail={tail} />;
-    case 'agent': return <div className="theirs"><div className={`bubble ${tail ? 'tail' : ''}`}><Markdown text={item.text} /></div></div>;
     case 'ask': return <Ask id={id} item={item} />;
     case 'plan': return <Plan id={id} item={item} />;
     case 'question': return <Questions id={id} item={item} />;
@@ -247,7 +329,13 @@ export function Thread({ conversation: c }: { conversation: Conversation }) {
   }, []);
 
   const last = items.at(-1);
-  const typing = c.status === 'working' && !(last?.kind === 'agent' && last.streaming) && !(last?.kind === 'tool' && last.state === 'running');
+  const busy = c.status === 'working' && !(last?.kind === 'agent' && last.streaming) && !(last?.kind === 'tool' && last.state === 'running');
+  // It's still "working" for a moment after its last words. Only show the dots if there turns out to be more.
+  const said = busy && last?.kind === 'agent' ? last.id : null;
+  const [more, setMore] = useState<string | null>(null);
+  useEffect(() => { if (said) { const t = setTimeout(() => { setMore(said); }, 600); return () => clearTimeout(t); } }, [said]);
+  const typing = busy && (!said || more === said);
+  let replies = 0;
 
   return (
     <div className="thread-wrap">
@@ -260,12 +348,15 @@ export function Thread({ conversation: c }: { conversation: Conversation }) {
         }}>
         <div className="thread-inner">
           {!items.length && <div className="hello"><h2>What should we work on?</h2><p>Your messages go to Claude Code, working in <code>{c.cwd}</code>. Drop in files or paste a screenshot any time.</p></div>}
-          {blocks.map((b) => {
+          {[...blocks, ...(typing ? ['typing' as const] : [])].map((b, i) => {
+            // Replies are told apart by their number, so that the dots and the words that take their place are one and the same bubble.
+            if (b === 'typing') return <Reply key={`${c.id}-${replies}`} text="" tail />;
             if (b.type === 'time') { const t = threadTime(b.at); return <p key={b.id} className="time"><b>{t.day}</b> {t.time}</p>; }
             if (b.type === 'work') return <Work key={b.id} tools={b.tools} asking={asking} />;
-            return <View key={b.item.id} id={c.id} item={b.item} tail={b.tail} />;
+            const { item, tail } = b;
+            if (item.kind === 'agent') return <Reply key={`${c.id}-${replies++}`} text={item.text} tail={tail && !(typing && i === blocks.length - 1)} />;
+            return <View key={item.id} id={c.id} item={item} tail={tail} />;
           })}
-          {typing && <div className="theirs"><div className="bubble tail typing"><Dots /></div></div>}
         </div>
       </div>
       {away && <button type="button" className="to-end" aria-label="Jump to latest" title="Jump to latest" onClick={() => { pinned.current = true; toEnd(); }}><Icon name="down" size={18} /></button>}

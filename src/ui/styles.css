@@ -279,12 +279,17 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .mine .tail::after { right: -6px; }
 .theirs .tail::after { left: -6px; transform: scaleX(-1); }
 .shot { max-width: 300px; max-height: 260px; border-radius: 16px; display: block; box-shadow: 0 0 0 0.5px var(--line); }
-.typing { padding: 12px 14px; color: var(--ink-2); }
-.dots { display: inline-flex; gap: 4px; align-items: center; }
-.dots i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: dot 1.3s infinite ease-in-out; }
-.dots i:nth-child(2) { animation-delay: 0.16s; }
-.dots i:nth-child(3) { animation-delay: 0.32s; }
-@keyframes dot { 0%, 60%, 100% { opacity: 0.35; } 30% { opacity: 1; } }
+/* While it grows to fit new words, those still outside it are out of sight. The tail isn't. */
+.bubble[data-growing] { clip-path: inset(0 0 0 -6px round 0 18px 18px 0); }
+.bubble[data-growing] > .md { mask-composite: intersect; }
+/* As tall as a line of words, so the bubble around it is too. */
+.dots { display: flex; gap: 4px; align-items: center; height: 1lh; color: var(--ink-2); }
+.md + .dots { position: absolute; top: 8px; left: 13px; }
+/* One glow, passing from dot to dot. The delays are negative so that it's already under way at the start. */
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: dot 1.4s infinite cubic-bezier(0.37, 0, 0.63, 1); }
+.dots i:nth-child(2) { animation-delay: -1.2s; }
+.dots i:nth-child(3) { animation-delay: -1s; }
+@keyframes dot { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
 .note { align-self: center; margin: 9px 0; font-size: 12px; color: var(--ink-2); text-align: center; text-wrap: pretty; user-select: text; }
 .note.problem { max-width: 520px; padding: 11px 16px; border-radius: 13px; font-size: 13px; color: var(--ink); background: color-mix(in srgb, var(--amber) 15%, transparent); }
 .note .btn { margin-left: 10px; }
