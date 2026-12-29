@@ -402,6 +402,36 @@ test('conversations can be found, renamed and deleted; history survives a reload
   await page.keyboard.press('Enter');
   await page.locator('.row', { hasText: 'From the top' }).hover();
   await page.getByRole('button', { name: 'Options for From the top' }).click();
+  // The question appears inside the conversation's own box, and nothing around it moves.
+  const boxes = () => page.locator('.row, .row .globe').evaluateAll((all) => all.map((e) => { const { x, y, width, height } = e.getBoundingClientRect(); return [x, y, width, height]; }));
+  const before = await boxes();
+  await page.getByRole('menuitem', { name: 'Delete…' }).click();
+  const asking = page.getByRole('group', { name: 'Delete From the top?' });
+  assert.match(await asking.innerText(), /Are you sure you want to delete\?\s+Your project files stay as they are\.\s+Keep\s+Delete/);
+  assert.deepEqual(await boxes(), before);
+  assert.ok(await asking.evaluate((e) => { const row = e.closest('.row')!.getBoundingClientRect(); return [...e.querySelectorAll('b, span, button')].every((x) => { const r = x.getBoundingClientRect(); return r.left >= row.left && r.right <= row.right - 6 && r.top >= row.top + 3 && r.bottom <= row.bottom - 3; }); }), 'it all fits');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.asking .row-main')!).opacity === '0'); // The globe and the words are gone.
+  await shot('9-delete');
+  await page.keyboard.press('Escape');
+  await asking.waitFor({ state: 'detached' });
+  assert.ok(await page.locator('.row', { hasText: 'From the top' }).locator('.row-main').evaluate((e) => e === document.activeElement));
+  await page.getByRole('button', { name: 'Options for From the top' }).click();
+  await page.getByRole('menuitem', { name: 'Delete…' }).click();
+  await asking.getByRole('button', { name: 'Keep' }).click();
+  // Clicking another conversation puts it back, and so does clicking the one you're already in.
+  for (const from of ['From the top', 'other']) {
+    const other = page.locator('.row').filter({ hasNotText: 'From the top' });
+    await (from === 'other' ? other : page.locator('.row', { hasText: from })).locator('.row-main').click();
+    await page.locator('.row', { hasText: 'From the top' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete…' }).click();
+    await asking.waitFor();
+    await other.locator('.row-main').click();
+    await asking.waitFor({ state: 'detached' });
+    await page.locator('.row.selected').filter({ hasNotText: 'From the top' }).waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll('.row-main')].every((e) => getComputedStyle(e).opacity === '1'));
+  }
+  await page.locator('.row', { hasText: 'From the top' }).locator('.row-main').click();
+  await page.locator('.row', { hasText: 'From the top' }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete…' }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.locator('.row', { hasText: 'From the top' }).waitFor({ state: 'detached' });

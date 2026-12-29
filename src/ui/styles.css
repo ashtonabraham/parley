@@ -174,9 +174,21 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
 .row.selected .row-more:hover { background: rgb(255 255 255 / 0.2); }
 .row:is(:hover, .menu-open) .row-more, .row .row-more:focus-visible { opacity: 1; }
 .row:is(:hover, .menu-open, :has(.row-more:focus-visible)) time { visibility: hidden; }
-.row-confirm { padding: 12px; border-radius: 11px; background: var(--hover); }
-.row-confirm p { margin-bottom: 9px; font-size: 13px; }
-.row-confirm div { display: flex; gap: 8px; }
+/* Asking before a delete. It fills the conversation's box, whose globe and words fade out beneath it. */
+.row.asking:not(.selected) { background: var(--hover); }
+.row-main { transition: opacity 0.16s; }
+.asking .row-main { opacity: 0; }
+.row-confirm { position: absolute; inset: 0 10px 0 21px; display: grid; align-content: center; justify-items: start; white-space: nowrap; transition: opacity 0.2s; }
+@starting-style { .row-confirm { opacity: 0; } }
+.row-confirm b { font-weight: 600; line-height: 18px; }
+.row-confirm span { font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.row-confirm div { display: flex; gap: 6px; margin-top: 4px; }
+.row-confirm .btn { padding: 0 12px; border-radius: 6px; font-size: 12px; line-height: 22px; }
+.row.selected .row-confirm span { color: #fff; opacity: 0.88; }
+.row.selected .row-confirm .btn { background: rgb(0 0 0 / 0.22); }
+.row.selected .row-confirm .btn:hover { background: rgb(0 0 0 / 0.32); }
+.row.selected .row-confirm .btn.danger { background: #fff; color: #c8281e; }
+.row.selected .row-confirm .btn.danger:hover { background: #ffe9e7; }
 
 /* ── Menus ──────────────────────────────────────────────────────────────── */
 .menu-root { position: relative; }

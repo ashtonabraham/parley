@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Conversation } from '../shared/types.ts';
 import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, stillness, TRUST, type MenuOption } from './bits.tsx';
 import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
@@ -21,19 +22,20 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const save = (title: string | null) => { setEditing(false); if (title) void attempt(engine.rename(c.id, title)); };
 
-  if (removing) {
-    return (
-      <li className="row-confirm">
-        <p>Delete this conversation? Your project files stay as they are.</p>
-        <div><button type="button" className="btn" autoFocus onClick={() => setRemoving(false)}>Keep</button>
-          <button type="button" className="btn danger" onClick={() => void attempt(engine.remove(c.id))}>Delete</button></div>
-      </li>
-    );
-  }
+  const main = useRef<HTMLButtonElement>(null);
+  const keep = () => { flushSync(() => setRemoving(false)); main.current?.focus({ preventScroll: true }); };
+  useEffect(() => {
+    if (!removing) return;
+    // Going to another conversation, or anywhere else, means you aren't deleting this one.
+    const away = (e: MouseEvent) => { if (!main.current?.parentElement?.contains(e.target as Node)) setRemoving(false); };
+    window.addEventListener('mousedown', away);
+    return () => window.removeEventListener('mousedown', away);
+  }, [removing]);
+
   return (
-    <li data-id={c.id} className={`row ${selected ? 'selected' : ''} ${menu ? 'menu-open' : ''}`} onContextMenu={(e) => { if (editing) return; e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
+    <li data-id={c.id} className={`row ${selected ? 'selected' : ''} ${menu ? 'menu-open' : ''} ${removing ? 'asking' : ''}`} onContextMenu={(e) => { if (editing || removing) return; e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
       {selected && <i className="highlight" />}
-      <button type="button" className="row-main" aria-current={selected ? 'true' : undefined} onClick={() => void select(c.id)} onDoubleClick={() => setEditing(true)}>
+      <button type="button" ref={main} className="row-main" inert={removing} aria-current={selected ? 'true' : undefined} onClick={() => void select(c.id)} onDoubleClick={() => setEditing(true)}>
         <span className={`dot ${c.status === 'needs-you' ? 'needs' : c.unread && !selected ? 'unread' : ''}`} />
         <span className="face">
           <Globe color={c.color} working={c.status === 'working'} selected={selected} />
@@ -52,7 +54,16 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
           </span>
         </span>
       </button>
-      {!editing && <button type="button" className="row-more" aria-label={`Options for ${c.title}`} aria-haspopup="menu" aria-expanded={!!menu}
+      {/* The question takes the place of what was in the box, so the box and the list around it stay put. */}
+      {removing && (
+        <div className="row-confirm" role="group" aria-label={`Delete ${c.title}?`} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); keep(); } }}>
+          <b>Are you sure you want to delete?</b>
+          <span>Your project files stay as they are.</span>
+          <div><button type="button" className="btn" autoFocus onClick={keep}>Keep</button>
+            <button type="button" className="btn danger" onClick={() => void attempt(engine.remove(c.id))}>Delete</button></div>
+        </div>
+      )}
+      {!editing && !removing && <button type="button" className="row-more" aria-label={`Options for ${c.title}`} aria-haspopup="menu" aria-expanded={!!menu}
         onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 4 }); }}><Icon name="more" size={16} /></button>}
       {menu && <ContextMenu at={menu} label={`Options for ${c.title}`} options={[{ value: 'rename', label: 'Rename' }, { value: 'delete', label: 'Delete…', danger: true }]}
         onPick={(v) => (v === 'rename' ? setEditing(true) : setRemoving(true))} onClose={() => setMenu(null)} />}
