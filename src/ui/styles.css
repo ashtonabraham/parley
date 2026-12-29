@@ -79,7 +79,8 @@ input:focus-visible, textarea:focus-visible, .thread:focus-visible { outline: no
 .empty .btn { margin-top: 12px; }
 
 /* ── Layout ─────────────────────────────────────────────────────────────── */
-.app { --sidebar: 292px; display: flex; height: 100%; }
+/* Cut off at the window's edges, or scrolling to something that's still sliding in would drag everything sideways, and leave it there. */
+.app { --sidebar: 292px; display: flex; height: 100%; overflow: clip; }
 .no-sidebar .sidebar { margin-left: calc(var(--sidebar) * -1); visibility: hidden; }
 .no-sidebar .top { padding-left: 88px; } /* Clear of the window's own buttons. */
 /* A line with no width along the sidebar's edge, so the arrow rides on it. With no sidebar, it stops under the plus button. */

@@ -714,6 +714,18 @@ test('the first panel comes in from the side and the next from the bottom, every
   assert.equal((await during('Changes', {})).length, 1);
   assert.equal(await page.locator('.inspector').count(), 0);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // Things may ask to be scrolled to while they're still off to the side, as a terminal's tab does. The window itself must stay put.
+  const moved = await page.evaluate(() => {
+    document.querySelector<HTMLElement>('.panels button[aria-label=Terminal]')!.click();
+    for (const a of document.getAnimations()) { a.pause(); a.currentTime = 0; }
+    const moved = ['[data-panel=terminal] button', '.row-main'].map((s) => { document.querySelector(s)!.scrollIntoView({ block: 'start', inline: 'start' }); const { left, top } = document.querySelector('.app')!.getBoundingClientRect(); return { left, top }; });
+    for (const a of document.getAnimations()) a.finish();
+    return moved;
+  });
+  assert.deepEqual(moved, [{ left: 0, top: 0 }, { left: 0, top: 0 }]);
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('.app')!.dataset.sliding === undefined);
+  await during('Terminal', {});
 });
 
 test('the sidebar can be hidden, leaving the chat, and brought back', { skip }, async () => {
