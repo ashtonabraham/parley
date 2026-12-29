@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
-import type { Browser, Page } from 'playwright';
+import type { Browser, Locator, Page } from 'playwright';
 import { serve } from '../scripts/browser.ts';
 import { claudePath, mockEnv, tempDir } from './support/claude-env.ts';
 import { startMock } from './support/mock-anthropic.mjs';
@@ -608,6 +608,36 @@ test('every menu opens inside the window, even at its smallest', { skip }, async
   assert.equal(await page.getByRole('menu').evaluate((e) => e.getAnimations().length), 0);
   await page.keyboard.press('Escape');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+});
+
+test('a click counts even if the menu is still growing when you press', { skip }, async () => {
+  /** Press on an item as the menu starts to open, and let go once it's open, by when the item is somewhere else. */
+  const early = async (item: Locator, away = 0) => {
+    await page.getByRole('menu').evaluate((e) => { const [opening] = e.getAnimations(); opening!.pause(); opening!.currentTime = 10; });
+    const box = (await item.boundingBox())!, x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.getByRole('menu').evaluate((e) => { e.getAnimations()[0]!.finish(); });
+    const now = (await item.boundingBox())!;
+    assert.ok(x < now.x || x > now.x + now.width || y < now.y || y > now.y + now.height, 'the item has moved away');
+    if (away) await page.mouse.move(x - away, y, { steps: 4 });
+    await page.mouse.up();
+  };
+  const model = page.locator('main').getByRole('button', { name: 'Model' });
+  await model.click();
+  await early(page.getByRole('menuitemradio', { checked: true }));
+  await page.getByRole('menu').waitFor({ state: 'detached', timeout: 2000 });
+
+  // Moving away before letting go still takes it back.
+  await model.click();
+  await early(page.getByRole('menuitemradio', { checked: true }), 60);
+  await page.waitForTimeout(100);
+  assert.equal(await page.getByRole('menu').count(), 1);
+  await page.keyboard.press('Escape');
+
+  await page.locator('.row-main').first().click({ button: 'right', position: { x: 120, y: 30 } });
+  await early(page.getByRole('menuitem', { name: 'Delete…' }));
+  await page.getByRole('button', { name: 'Keep' }).click({ timeout: 2000 });
 });
 
 test('a color theme changes the app, stays readable, and is remembered', { skip }, async () => {

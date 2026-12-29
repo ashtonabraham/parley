@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Effort, Trust } from '../shared/types.ts';
 import { FAR, globeColor, NEAR } from './globe.ts';
@@ -61,6 +61,22 @@ export const EFFORT: Record<Effort, { name: string; about: string }> = {
 
 export interface MenuOption { value: string; label: string; about?: string; lead?: ReactNode; keys?: string; danger?: boolean }
 
+/**
+ * A menu is quick to use while it's still growing, but then an item can move out from under the pointer
+ * between pressing and letting go, and the click is lost. So a press made then stays with its item, unless
+ * you move away.
+ */
+const keepPress = {
+  onPointerDown(e: PointerEvent<HTMLElement>) {
+    const item = (e.target as Element).closest('button');
+    if (e.button || !item || !e.currentTarget.getAnimations().length) return;
+    const { clientX: x, clientY: y, pointerId } = e;
+    item.setPointerCapture(pointerId);
+    item.onpointermove = (to) => { if (Math.hypot(to.clientX - x, to.clientY - y) > 8 && item.hasPointerCapture(pointerId)) item.releasePointerCapture(pointerId); };
+    item.onlostpointercapture = () => { item.onpointermove = item.onlostpointercapture = null; };
+  },
+};
+
 export function Menu({ label, options, value, onPick, children, className = '', align = 'start', up = false }: {
   label: string; options: MenuOption[]; value?: string; onPick: (value: string) => void; children: ReactNode;
   className?: string; align?: 'start' | 'end'; up?: boolean;
@@ -95,7 +111,7 @@ export function Menu({ label, options, value, onPick, children, className = '', 
     <div className="menu-root" ref={root} onKeyDown={onKeyDown}>
       <button type="button" ref={trigger} className={className} aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen(!open)}>{children}</button>
       {open && (
-        <div className={`menu ${align} ${up ? 'up' : ''}`} role="menu" aria-label={label}>
+        <div className={`menu ${align} ${up ? 'up' : ''}`} role="menu" aria-label={label} {...keepPress}>
           {options.map((o) => (
             <button key={o.value} type="button" role={value === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={value === undefined ? undefined : o.value === value}
               className={o.danger ? 'danger' : ''} onClick={() => { setOpen(false); onPick(o.value); }}>
@@ -148,7 +164,7 @@ export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: 
     e.preventDefault();
   };
   return createPortal(
-    <div ref={box} className="menu context" role="menu" aria-label={label} style={{ left: pos.x, top: pos.y, transformOrigin: `${at.x - pos.x}px ${at.y - pos.y}px` }} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={box} className="menu context" role="menu" aria-label={label} style={{ left: pos.x, top: pos.y, transformOrigin: `${at.x - pos.x}px ${at.y - pos.y}px` }} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()} {...keepPress}>
       {options.map((o) => <button key={o.value} type="button" role="menuitem" className={o.danger ? 'danger' : ''} onClick={() => { onClose(); onPick(o.value); }}><span><b>{o.label}</b></span></button>)}
     </div>, document.body);
 }
