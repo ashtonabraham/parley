@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { Conversation } from '../shared/types.ts';
 import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, stillness, TRUST, type MenuOption } from './bits.tsx';
+import { playSnap, warmUp } from './snap.ts';
 import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
 import { SunMoon } from './SunMoon.tsx';
 import { darkQuery, setTheme } from './theme.ts';
@@ -100,7 +101,7 @@ function ThemeButton() {
     return () => darkQuery.removeEventListener('change', onChange);
   }, []);
   const next = dark ? 'light' : 'dark';
-  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} onClick={() => void attempt(setTheme(next))}><SunMoon sun={dark} /></button>;
+  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} onPointerEnter={warmUp} onClick={() => { playSnap(); void attempt(setTheme(next)); }}><SunMoon sun={dark} /></button>;
 }
 
 /**

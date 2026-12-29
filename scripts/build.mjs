@@ -12,7 +12,7 @@ await writeFile('dist/build.txt', new Date().toISOString()); // Lets a running P
 
 const parts = [
   { ...common, entryPoints: ['src/main/main.ts', 'src/main/preload.ts'], outdir: 'dist', outExtension: { '.js': '.cjs' }, platform: 'node', format: 'cjs', target: 'node24', external: ['electron', 'node-pty'] },
-  { ...common, entryPoints: ['src/ui/index.tsx'], outdir: 'dist/ui', format: 'iife', target: 'chrome140', jsx: 'automatic', define: { 'process.env.NODE_ENV': watch ? '"development"' : '"production"' } },
+  { ...common, entryPoints: ['src/ui/index.tsx'], outdir: 'dist/ui', format: 'iife', target: 'chrome140', jsx: 'automatic', loader: { '.wav': 'binary' }, define: { 'process.env.NODE_ENV': watch ? '"development"' : '"production"' } },
 ];
 if (watch) for (const p of parts) await (await context(p)).watch();
 else await Promise.all(parts.map((p) => build(p)));

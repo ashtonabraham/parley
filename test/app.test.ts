@@ -22,7 +22,7 @@ let page: Page;
 let env: Record<string, string>;
 const copy = tempDir('app');
 const data = tempDir('userdata');
-const args = [copy, '--no-sandbox', `--user-data-dir=${data}`];
+const args = [copy, '--no-sandbox', '--mute-audio', `--user-data-dir=${data}`];
 
 before(async () => {
   if (skip) return;
@@ -133,7 +133,7 @@ test('one click switches light and dark, it reaches the terminal, and is remembe
   const theme = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors) ? 'light' : 'dark';
   const saved = tempDir('userdata');
   writeFileSync(path.join(saved, 'settings.json'), JSON.stringify({ theme }));
-  const next = await launcher!.launch({ executablePath: electron!, args: [copy, '--no-sandbox', `--user-data-dir=${saved}`], env, colorScheme: null });
+  const next = await launcher!.launch({ executablePath: electron!, args: [copy, '--no-sandbox', '--mute-audio', `--user-data-dir=${saved}`], env, colorScheme: null });
   try { assert.equal(await isDark(await next.firstWindow()), theme === 'dark'); } finally { await next.close(); }
 });
 
@@ -150,6 +150,14 @@ test('light and dark fade into each other, and the sidebar is solid while the Ma
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await still();
   const start = await isDark();
+  // Note each sound as it's played.
+  await page.evaluate(() => {
+    const played: { sound: number[]; rate: number; speed: number }[] = [];
+    Object.assign(window, { played });
+    const { start } = AudioBufferSourceNode.prototype;
+    AudioBufferSourceNode.prototype.start = function (...when) { if (this.context instanceof AudioContext) played.push({ sound: [...this.buffer!.getChannelData(0)], rate: this.buffer!.sampleRate, speed: this.playbackRate.value }); start.apply(this, when); };
+  });
+  const heard = () => page.evaluate(() => (window as unknown as { played: { sound: number[]; rate: number; speed: number }[] }).played);
   const before = await look();
   assert.ok(before.side.solid < 0.8, 'you can see through the sidebar');
 
@@ -161,6 +169,15 @@ test('light and dark fade into each other, and the sidebar is solid while the Ma
   await still();
   const after = await look();
   assert.equal(await isDark(), !start);
+  const played = await heard();
+  assert.equal(played.length, 1, 'the button snaps once');
+  const { sound, rate, speed } = played[0]!;
+  const loudest = (from: number, to = 1) => sound.slice(from * rate, to * rate).reduce((most, v) => Math.max(most, Math.abs(v)), 0);
+  const strength = (pitch: number) => { let [x, y] = [0, 0]; sound.forEach((v, i) => { x += v * Math.cos((2 * Math.PI * pitch * i) / rate); y += v * Math.sin((2 * Math.PI * pitch * i) / rate); }); return x * x + y * y; };
+  const share = (from: number, to: number) => { let [part, all] = [0, 0]; for (let p = 50; p < 12_000; p += 50) { const s = strength(p); all += s; if (p >= from && p < to) part += s; } return part / all; };
+  assert.ok(loudest(0) > 0.05 && loudest(0) < 0.2 && Math.abs(speed - 1) <= 0.0401, `quiet: ${loudest(0)}`);
+  assert.ok(share(0, 1000) < 0.01 && share(7000, 12_000) < 0.02, 'no thump, and nothing harsh');
+  assert.ok(loudest(0.03, 0.04) > loudest(0) * 0.03 && loudest(0.2) < loudest(0) * 0.01, 'it fades away');
   const shades = JSON.stringify({ before, first, half, after });
   assert.ok(Math.abs(first.chat.bright - before.chat.bright) < 4, `it starts from how it was: ${shades}`);
   assert.ok(Math.abs(half.chat.bright - (before.chat.bright + after.chat.bright) / 2) < 25, `it's halfway, halfway through: ${shades}`);
@@ -179,6 +196,7 @@ test('light and dark fade into each other, and the sidebar is solid while the Ma
   await button.click();
   await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, start);
   assert.equal(await page.evaluate(() => document.getAnimations().filter((a) => (a.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition')).length), 0);
+  assert.equal((await heard()).length, 4, 'and once each time, even when the fade has to wait');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
