@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Conversation } from '../shared/types.ts';
-import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, type MenuOption } from './bits.tsx';
+import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, stillness, TRUST, type MenuOption } from './bits.tsx';
 import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
+import { SunMoon } from './SunMoon.tsx';
 
 export function NewButton({ children, className, label = 'New conversation' }: { children: React.ReactNode; className: string; label?: string }) {
   const conversations = useStore((s) => s.conversations);
@@ -30,10 +31,15 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
     );
   }
   return (
-    <li className={`row trust-${c.trust} ${selected ? 'selected' : ''} ${menu ? 'menu-open' : ''}`} onContextMenu={(e) => { if (editing) return; e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
+    <li data-id={c.id} className={`row ${selected ? 'selected' : ''} ${menu ? 'menu-open' : ''}`} onContextMenu={(e) => { if (editing) return; e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
+      {selected && <i className="highlight" />}
       <button type="button" className="row-main" aria-current={selected ? 'true' : undefined} onClick={() => void select(c.id)} onDoubleClick={() => setEditing(true)}>
         <span className={`dot ${c.status === 'needs-you' ? 'needs' : c.unread && !selected ? 'unread' : ''}`} />
-        <Globe id={c.id} working={c.status === 'working'} />
+        <span className="face">
+          <Globe color={c.color} working={c.status === 'working'} selected={selected} />
+          {/* "Ask first" is the usual, so it has none. The other two are always here, so they can grow and shrink. */}
+          {(['edits', 'plan'] as const).map((t) => <i key={t} className={`badge ${c.trust === t ? 'on' : ''}`} role="img" aria-label={TRUST[t].name} title={TRUST[t].name} aria-hidden={c.trust !== t}><Icon name={t} size={12} /></i>)}
+        </span>
         <span className="row-text">
           <span className="row-top">
             {editing ? <RenameField title={c.title} onDone={save} />
@@ -56,8 +62,7 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
 
 export const Dots = () => <span className="dots" aria-hidden="true"><i /><i /><i /></span>;
 
-// Green and violet are missing on purpose: they already mean "Edit freely" and "Plan only".
-const ACCENTS = { blue: 'Blue', teal: 'Teal', pink: 'Pink', orange: 'Orange', graphite: 'Graphite' };
+const ACCENTS = { blue: 'Blue', purple: 'Purple', pink: 'Pink', orange: 'Orange', green: 'Green', teal: 'Teal', graphite: 'Graphite' };
 type Accent = keyof typeof ACCENTS;
 function savedAccent(): Accent { try { const a = localStorage.getItem('accent'); return a && Object.hasOwn(ACCENTS, a) ? a as Accent : 'blue'; } catch { return 'blue'; } }
 document.documentElement.dataset.accent = savedAccent(); // Before anything is drawn, so it never flashes blue.
@@ -84,7 +89,32 @@ function ThemeButton() {
     return () => darkQuery.removeEventListener('change', onChange);
   }, []);
   const next = dark ? 'light' : 'dark';
-  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} onClick={() => void attempt(shell.setTheme(next))}><Icon name={dark ? 'sun' : 'moon'} /></button>;
+  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} onClick={() => void attempt(shell.setTheme(next))}><SunMoon sun={dark} /></button>;
+}
+
+/**
+ * The colored box glides from the conversation you were in to the one you chose.
+ * The further it has to go the less time it takes, so a long way never feels slow.
+ */
+function useGlide(selected: string | null) {
+  const list = useRef<HTMLUListElement>(null);
+  const last = useRef<{ id: string | null; from: number; glide?: Animation }>({ id: null, from: 0 });
+  useLayoutEffect(() => {
+    const ul = list.current!;
+    const { id, from, glide } = last.current;
+    last.current = { id: selected, from: 0 };
+    const row = (of: string | null) => ul.querySelector<HTMLElement>(`[data-id="${of}"]`);
+    const was = row(id), now = row(selected);
+    if (!was || !now || stillness.matches) return;
+    ul.classList.add('gliding'); // Before anything is measured, or the text would change color at once.
+    const unfinished = from * (1 - (glide?.effect!.getComputedTiming().progress ?? 1)); // You chose again before it arrived.
+    const distance = was.offsetTop + unfinished - now.offsetTop;
+    const start = Math.sign(distance) * Math.min(Math.abs(distance), ul.clientHeight);
+    const next = now.querySelector('.highlight')!.animate([{ transform: `translateY(${start}px)` }, { transform: 'none' }], { duration: Math.max(180, 340 - Math.abs(start) * 0.3), easing: 'cubic-bezier(0.32, 0.72, 0, 1)' });
+    last.current = { id: selected, from: start, glide: next };
+    next.onfinish = () => { if (last.current.glide === next) ul.classList.remove('gliding'); };
+  }, [selected]);
+  return list;
 }
 
 export function Sidebar() {
@@ -93,6 +123,7 @@ export function Sidebar() {
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const field = useRef<HTMLInputElement>(null);
+  const list = useGlide(selected);
   useEffect(() => { if (searching) field.current?.focus({ preventScroll: true }); }, [searching]);
   const q = query.trim().toLowerCase();
   const shown = q ? conversations.filter((c) => `${c.title} ${projectName(c.cwd)} ${c.preview}`.toLowerCase().includes(q)) : conversations;
@@ -110,7 +141,7 @@ export function Sidebar() {
         </div>
         <NewButton className="icon-btn"><Icon name="newProject" size={22} /></NewButton>
       </div>
-      <ul>{shown.map((c) => <Row key={c.id} c={c} selected={c.id === selected} />)}</ul>
+      <ul ref={list}>{shown.map((c) => <Row key={c.id} c={c} selected={c.id === selected} />)}</ul>
       {q && !shown.length && <p className="empty">Nothing matches “{query}”.</p>}
       <div className="sidebar-foot">{shell.canSetTheme && <ThemeButton />}<AccentMenu /></div>
     </nav>

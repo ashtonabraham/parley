@@ -103,9 +103,21 @@ test('no button in the title bar is lost to moving the window', { skip }, async 
 test('one click switches light and dark, it reaches the terminal, and is remembered', { skip }, async () => {
   const isDark = (p: Page) => p.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
   const background = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).backgroundColor);
-  if (await isDark(page)) await page.getByRole('button', { name: 'Switch to light' }).click();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  if (await isDark(page)) { await page.getByRole('button', { name: 'Switch to light' }).click(); await page.locator('.moon').waitFor(); await page.locator('.moon .disc').evaluate((e) => { for (const a of e.getAnimations()) a.finish(); }); }
   for (const [name, dark, main, terminal] of [['dark', true, 'rgb(30, 30, 31)', 'rgb(30, 30, 30)'], ['light', false, 'rgb(255, 255, 255)', 'rgb(255, 255, 255)']] as const) {
     await page.getByRole('button', { name: `Switch to ${name}` }).click();
+    // The moon bends into the sun, or back: a shape partway between the two.
+    const { moving, shapes } = await page.locator('.sun-moon .disc').evaluate(async (e, sun) => {
+      while (!e.closest(sun ? '.sun' : '.moon')) await new Promise(requestAnimationFrame);
+      const all = e.getAnimations() as CSSTransition[];
+      const shape = (at: number) => { for (const a of all) { a.pause(); a.currentTime = at; } return getComputedStyle(e).getPropertyValue('d'); };
+      const shapes = [shape(0), shape(225), shape(449)];
+      for (const a of all) a.finish();
+      return { moving: all.map((a) => a.transitionProperty).sort(), shapes };
+    }, dark);
+    assert.deepEqual(moving, ['d', 'transform']);
+    assert.equal(new Set(shapes).size, 3);
     assert.equal(await page.getByRole('menu').count(), 0);
     await page.waitForFunction((want) => matchMedia('(prefers-color-scheme: dark)').matches === want, dark);
     assert.equal(await background('main'), main);

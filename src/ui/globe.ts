@@ -33,11 +33,14 @@ const spin = (near: boolean): string[] => Array.from({ length: 13 }, (_, i) => m
 export const NEAR = { parallels: parallels(true), spin: spin(true) };
 export const FAR = { parallels: parallels(false), spin: spin(false) };
 
-/** A conversation's color. It comes from the id alone, so it never changes and there is nothing to save. */
-export function hueOf(id: string): number {
-  let h = 2166136261;
-  for (const c of id) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
-  h = Math.imul(h ^ (h >>> 15), 2246822507);
-  h ^= h >>> 13;
-  return ((h >>> 0) % 12) * 30 + 15;
+/** The ring of colors, for light and for dark. As bright as each can be while its thin lines still show up. */
+const RING = [
+  ['#f5222d', '#ff4b47'], ['#ff6a00', '#ff8126'], ['#f0a000', '#ffc928'], ['#6db800', '#a6e22e'], ['#00a63e', '#2ee06b'], ['#00afa0', '#1fe0c8'],
+  ['#00a8e8', '#2ec4ff'], ['#1766ff', '#4a8cff'], ['#5b3df5', '#8168ff'], ['#9b30ff', '#b561ff'], ['#e01fd5', '#ff5cf0'], ['#ff1f7d', '#ff4592'],
+] as const;
+export function globeColor(place: number): { light: string; dark: string } {
+  const at = place * RING.length;
+  const [a, b] = [RING[Math.floor(at) % RING.length]!, RING[(Math.floor(at) + 1) % RING.length]!];
+  const mix = (i: 0 | 1): string => (at % 1 ? `color-mix(in oklch, ${a[i]}, ${b[i]} ${((at % 1) * 100).toFixed(2)}%)` : a[i]);
+  return { light: mix(0), dark: mix(1) };
 }

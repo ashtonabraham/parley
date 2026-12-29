@@ -150,6 +150,28 @@ test('conversations survive a restart, with the agent’s memory intact', { skip
   assert.match(JSON.stringify(mock.requests.at(-1)!.messages), /pineapple/);
 });
 
+test('conversations keep their colors, and ones from before colors existed get their own', { skip }, async () => {
+  const mine = [await engine.create(tempDir('proj')), await engine.create(tempDir('proj')), await engine.create(tempDir('proj'))];
+  const colors = async () => { const all = await engine.list(); return mine.map((c) => all.find((x) => x.id === c.id)!.color); };
+  const before = await colors();
+  assert.equal(new Set((await engine.list()).map((c) => c.color)).size, (await engine.list()).length);
+  const restart = async (edit = (saved: { id: string; color?: number }[]) => saved) => {
+    await engine.close();
+    const index = path.join(dir, 'conversations.json');
+    writeFileSync(index, JSON.stringify(edit(JSON.parse(readFileSync(index, 'utf8')))));
+    engine = make();
+    await engine.load();
+  };
+  await restart();
+  assert.deepEqual(await colors(), before);
+  await restart((saved) => saved.map(({ color, ...rest }) => (rest.id === mine[0]!.id ? { ...rest, color: color! } : rest)));
+  const given = await colors();
+  assert.equal(given[0], before[0]);
+  assert.equal(new Set((await engine.list()).map((c) => c.color)).size, (await engine.list()).length);
+  await restart();
+  assert.deepEqual(await colors(), given, 'and those are saved too');
+});
+
 test('if the agent has lost the session, it starts fresh and still answers', { skip }, async () => {
   const c = await engine.create(tempDir('proj'));
   await say(c.id, 'first');

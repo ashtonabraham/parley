@@ -1,15 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Effort, Trust } from '../shared/types.ts';
-import { FAR, hueOf, NEAR } from './globe.ts';
+import { FAR, globeColor, NEAR } from './globe.ts';
 
 const PATHS = {
   newProject: 'M9.4 6H8.6L6.9 4H3.7A1.7 1.7 0 0 0 2 5.7v9.1a1.7 1.7 0 0 0 1.7 1.7h11a1.7 1.7 0 0 0 1.7-1.7v-3M14.5 9.9a4.4 4.4 0 1 0 0-8.8 4.4 4.4 0 0 0 0 8.8ZM14.5 3.5v4M12.5 5.5h4',
   more: 'M5 10h.01M10 10h.01M15 10h.01',
   all: 'M3 5a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 17 5v10a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15ZM10 3.5v13M3 10h7',
   split: 'M3 5a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 17 5v10a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15ZM10 3.5v13',
-  sun: 'M10 13.4a3.4 3.4 0 1 0 0-6.8 3.4 3.4 0 0 0 0 6.8ZM10 2v1.6M10 16.4V18M2 10h1.6M16.4 10H18M4.3 4.3l1.2 1.2M14.5 14.5l1.2 1.2M15.7 4.3l-1.2 1.2M5.5 14.5l-1.2 1.2',
-  moon: 'M16.8 11.9A7.2 7.2 0 1 1 8.1 3.2a5.7 5.7 0 0 0 8.7 8.7Z',
   search: 'M9 15A6 6 0 1 0 9 3a6 6 0 0 0 0 12ZM13.5 13.5 17 17',
   plus: 'M10 4v12M4 10h12',
   up: 'M10 16V4.5M5 9.5l5-5 5 5',
@@ -27,6 +25,9 @@ const PATHS = {
   file: 'M5 3.5A1.5 1.5 0 0 1 6.5 2H11l4 4v10.5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 16.5ZM11 2v4h4',
   folder: 'M3 6a1.5 1.5 0 0 1 1.5-1.5H8l1.5 2h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5Z',
   external: 'M8 4.5H5.5a1.5 1.5 0 0 0-1.5 1.5v8.5A1.5 1.5 0 0 0 5.5 16H14a1.5 1.5 0 0 0 1.5-1.5V12M11.5 4H16v4.5M16 4l-7 7',
+  ask: 'M7 7.3a3 3 0 1 1 4.6 2.5c-1 .7-1.6 1.3-1.6 2.6M10 16h.01',
+  edits: 'M3.8 16.2l.9-3.8 8.5-8.5a2 2 0 0 1 2.9 2.9l-8.5 8.5Z',
+  plan: 'M2.8 5.8l1.7 1.7 3-3.3M11 6h6.2M2.8 13.8l1.7 1.7 3-3.3M11 14h6.2',
 } as const;
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS; size?: number }) {
@@ -42,6 +43,8 @@ export const TRUST: Record<Trust, { name: string; about: string }> = {
   edits: { name: 'Edit freely', about: 'Changes files without asking. Still checks before most commands' },
   plan: { name: 'Plan only', about: 'Reads and plans. Changes nothing until you approve' },
 };
+
+export const Badge = ({ trust }: { trust: Trust }) => <i className="badge"><Icon name={trust} size={12} /></i>;
 
 export const EFFORT: Record<Effort, { name: string; about: string }> = {
   default: { name: 'Default', about: 'Lets Claude Code decide' },
@@ -118,8 +121,8 @@ export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: 
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState(at);
   useLayoutEffect(() => {
-    const r = box.current!.getBoundingClientRect();
-    setPos({ x: Math.min(at.x, window.innerWidth - r.width - 8), y: Math.min(at.y, window.innerHeight - r.height - 8) });
+    const { offsetWidth: width, offsetHeight: height } = box.current!; // Its full size, though it has only begun to grow.
+    setPos({ x: Math.min(at.x, window.innerWidth - width - 8), y: Math.min(at.y, window.innerHeight - height - 8) });
     box.current!.querySelector('button')?.focus();
   }, [at]);
   useEffect(() => {
@@ -140,27 +143,40 @@ export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: 
     e.preventDefault();
   };
   return createPortal(
-    <div ref={box} className="menu context" role="menu" aria-label={label} style={{ left: pos.x, top: pos.y }} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={box} className="menu context" role="menu" aria-label={label} style={{ left: pos.x, top: pos.y, transformOrigin: `${at.x - pos.x}px ${at.y - pos.y}px` }} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
       {options.map((o) => <button key={o.value} type="button" role="menuitem" className={o.danger ? 'danger' : ''} onClick={() => { onClose(); onPick(o.value); }}><span><b>{o.label}</b></span></button>)}
     </div>, document.body);
 }
 
 export const projectName = (cwd: string): string => cwd.split('/').filter(Boolean).at(-1) ?? cwd;
 
-const stillness = window.matchMedia('(prefers-reduced-motion: reduce)');
+export const stillness = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-/** A conversation's globe. While Claude works it turns, and a soft flash passes across it. */
-export function Globe({ id, working }: { id: string; working: boolean }) {
+const turning = (spin: string[]) => spin.map((d) => ({ d: `path("${d}")` }));
+
+/**
+ * A conversation's globe. While Claude works it turns, and a soft flash passes across it.
+ * Choosing the conversation gives it one quick spin that slows to a stop, with no flash, so the two don't look alike.
+ */
+export function Globe({ color, working, selected }: { color: number; working: boolean; selected: boolean }) {
+  const { light, dark } = globeColor(color);
   const far = useRef<SVGPathElement>(null);
   const near = useRef<SVGPathElement>(null);
   useEffect(() => {
     if (!working || stillness.matches) return;
-    const turning = ([[far, FAR], [near, NEAR]] as const).map(([path, { spin }]) => path.current!.animate(spin.map((d) => ({ d: `path("${d}")` })), { duration: 1400, iterations: Infinity }));
+    const turns = ([[far, FAR], [near, NEAR]] as const).map(([path, { spin }]) => path.current!.animate(turning(spin), { duration: 1400, iterations: Infinity }));
     // Finish the turn it's on, so it comes to rest instead of jumping back.
-    return () => { for (const t of turning) t.effect!.updateTiming({ iterations: Number(t.effect!.getComputedTiming().currentIteration) + 1 }); };
+    return () => { for (const t of turns) t.effect!.updateTiming({ iterations: Number(t.effect!.getComputedTiming().currentIteration) + 1 }); };
   }, [working]);
+  const was = useRef(selected);
+  useEffect(() => {
+    const chosen = selected && !was.current;
+    was.current = selected;
+    if (!chosen || stillness.matches || near.current!.getAnimations().length) return; // One that's already turning carries on.
+    for (const [path, { spin }] of [[far, FAR], [near, NEAR]] as const) path.current!.animate(turning([...spin, ...spin.slice(1), ...spin.slice(1)]), { duration: 700, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' });
+  }, [selected]);
   return (
-    <svg className={`globe ${working ? 'working' : ''}`} width={36} height={36} viewBox="0 0 40 40" style={{ ['--hue' as string]: hueOf(id) }} aria-hidden="true">
+    <svg className={`globe ${working ? 'working' : ''}`} width={36} height={36} viewBox="0 0 40 40" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} aria-hidden="true">
       <g className="far"><path d={FAR.parallels} /><path ref={far} d={FAR.spin[0]} /></g>
       <path d={NEAR.parallels} /><path ref={near} d={NEAR.spin[0]} />
       <circle cx={20} cy={20} r={17.6} />

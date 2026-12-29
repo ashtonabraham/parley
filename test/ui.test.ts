@@ -244,15 +244,40 @@ test('saying no: the file is not written', { skip }, async () => {
   await idle();
 });
 
-test('trust changes the color of your messages and what needs asking', { skip }, async () => {
+test('how much Claude can do shows as a badge, leaves your colors alone, and changes what needs asking', { skip }, async () => {
+  const colors = () => page.evaluate(() => ['.row.selected .highlight', '.mine .bubble', '.badge.on'].map((s) => { const e = document.querySelector(s); return e && getComputedStyle(e).backgroundColor; }));
+  // Picks one, and says what is moving on the globe at the first moment its badge is there.
+  const pick = async (name: string) => {
+    await page.getByRole('button', { name: 'How much Claude can do without asking' }).click();
+    return page.getByRole('menuitemradio', { name }).evaluate(async (e, label) => {
+      (e as HTMLElement).click();
+      const badge = () => document.querySelector('.row.selected .badge.on');
+      while ((badge()?.getAttribute('aria-label') ?? 'Ask first') !== label) await new Promise(requestAnimationFrame);
+      return badge()?.getAnimations().map((a) => (a as CSSTransition).transitionProperty) ?? [];
+    }, name);
+  };
+  const [row, bubble, none] = await colors();
+  assert.equal(none, null, 'Ask first has no badge');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const name of ['Edit freely', 'Plan only']) {
+    assert.deepEqual(await pick(name), ['transform'], `${name} pops up`);
+    assert.equal(await page.locator('.row.selected').getByRole('img').count(), 1);
+    assert.deepEqual((await colors()).slice(0, 2), [row, bubble]);
+  }
+  await pick('Ask first');
+  assert.equal(await page.locator('.row.selected').getByRole('img').count(), 0);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.deepEqual(await pick('Plan only'), []);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
   await page.getByRole('button', { name: 'How much Claude can do without asking' }).click();
   await shot('7-trust');
   await page.getByRole('menuitemradio', { name: /Edit freely/ }).click();
-  await page.locator('.composer.trust-edits').waitFor();
+  await page.locator('.row.selected').getByRole('img', { name: 'Edit freely' }).waitFor();
   await say('OK, add notes after all');
   await thread().getByText('Added notes.md').waitFor();
   assert.ok(existsSync(path.join(project, 'notes.md')));
-  assert.equal(await page.locator('.mine.trust-edits').last().locator('.bubble').innerText(), 'OK, add notes after all');
+  assert.equal(await page.locator('.mine[title*="Edit freely"]').last().locator('.bubble').innerText(), 'OK, add notes after all');
   await idle();
 });
 
@@ -413,6 +438,18 @@ test('all three panels at once: stacked, side by side when there is room, withou
   assert.equal(await page.locator('.inspector').count(), 0);
 });
 
+/** Where a menu is as it starts to open, and once it has. */
+const grow = () => page.getByRole('menu').evaluate((e) => {
+  const at = () => { const { x, y, width, height } = e.getBoundingClientRect(); return { x, y, width, height }; };
+  const [opening] = e.getAnimations();
+  if (!opening) throw new Error('It just appeared');
+  opening.pause();
+  opening.currentTime = 0;
+  const start = at();
+  opening.finish();
+  return [start, at()] as const;
+});
+
 test('every menu opens inside the window, even at its smallest', { skip }, async () => {
   const seen: string[] = [];
   for (const size of [{ width: 720, height: 480 }, { width: 1320, height: 840 }]) {
@@ -420,16 +457,33 @@ test('every menu opens inside the window, even at its smallest', { skip }, async
     for (const trigger of await page.locator('main [aria-haspopup=menu], .sidebar-top [aria-haspopup=menu], .sidebar-foot [aria-haspopup=menu]').all()) {
       const name = (await trigger.getAttribute('aria-label'))!;
       await trigger.click();
-      const box = (await page.getByRole('menu').boundingBox())!;
+      const [small, box] = await grow();
+      const button = (await trigger.boundingBox())!;
+      assert.ok(small.width < box.width / 3 && small.x + small.width > button.x && small.x < button.x + button.width && Math.abs(small.y - button.y) < 60, `${name} grows out of its button`);
       assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `${name} is cut off at ${size.width} wide`);
       seen.push(name);
       await page.keyboard.press('Escape');
     }
   }
   assert.ok(seen.includes('New conversation') && seen.includes('Model'));
+
+  // Right-clicking a conversation: the menu grows out of the pointer.
+  await page.locator('.row-main').first().click({ button: 'right', position: { x: 120, y: 30 } });
+  const row = (await page.locator('.row-main').first().boundingBox())!;
+  const [small, full] = await grow();
+  assert.ok(Math.abs(small.x - (row.x + 120)) < 2 && Math.abs(small.y - (row.y + 30)) < 2);
+  assert.ok(full.width >= 150 && Math.abs(full.x - small.x) < 2);
+  await page.keyboard.press('Escape');
+
+  // With Reduce Motion on, menus are simply there.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByRole('button', { name: 'Color theme' }).click();
+  assert.equal(await page.getByRole('menu').evaluate((e) => e.getAnimations().length), 0);
+  await page.keyboard.press('Escape');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
-test('a color theme changes the app, stays readable, leaves the green and violet modes alone, and is remembered', { skip }, async () => {
+test('a color theme changes the app, stays readable, and is remembered', { skip }, async () => {
   const color = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).backgroundColor);
   const luminance = (rgb: string) => {
     const [r, g, b] = rgb.match(/\d+/g)!.map((v) => Number(v) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
@@ -439,28 +493,63 @@ test('a color theme changes the app, stays readable, leaves the green and violet
     await page.getByRole('button', { name: 'Color theme' }).click();
     await page.getByRole('menuitemradio', { name }).click();
   };
-  const trust = page.getByRole('button', { name: 'How much Claude can do without asking' });
-  const before = (await trust.textContent())!;
-  await trust.click();
-  await page.getByRole('menuitemradio', { name: 'Ask first' }).click();
-  await page.locator('.row.selected.trust-ask').waitFor();
   const seen = new Set<string>();
-  for (const name of ['Teal', 'Pink', 'Orange', 'Graphite', 'Blue']) {
+  for (const name of ['Purple', 'Pink', 'Orange', 'Green', 'Teal', 'Graphite', 'Blue']) {
     await pick(name);
-    const row = await color('.row.selected');
+    const row = await color('.row.selected .highlight');
     seen.add(row);
     assert.ok(1.05 / (luminance(row) + 0.05) >= 4.5, `White text is hard to read on ${name}`);
   }
-  assert.equal(seen.size, 5);
+  assert.equal(seen.size, 7);
   await pick('Pink');
-  await trust.click();
-  assert.equal(await color('.menu .swatch.trust-ask'), 'rgb(194, 37, 107)');
-  assert.equal(await color('.menu .swatch.trust-edits'), 'rgb(27, 127, 55)');
-  assert.equal(await color('.menu .swatch.trust-plan'), 'rgb(115, 71, 209)');
-  await page.getByRole('menuitemradio', { name: before }).click();
   await page.reload();
   assert.equal(await color('.sidebar-foot .swatch'), 'rgb(194, 37, 107)');
   await pick('Blue');
+});
+
+test('the colored box glides to the conversation you choose, quicker the further it goes, and its globe spins once', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  while (await page.locator('.row').count() < 5) {
+    const before = await page.locator('.row').count();
+    await page.locator('.sidebar-top [aria-haspopup=menu]').click();
+    await page.getByRole('menuitem', { name: /recipe-box/ }).click();
+    await page.waitForFunction((n) => document.querySelectorAll('.row').length > n, before);
+  }
+  const top = (n: number) => page.locator('.row').nth(n).evaluate((e) => (e as HTMLElement).offsetTop);
+  const glide = async (to: number) => {
+    // All in one go, so a slow machine can't miss it.
+    return page.locator('.row').nth(to).evaluate(async (row) => {
+      const frame = () => new Promise(requestAnimationFrame);
+      row.querySelector<HTMLElement>('.row-main')!.click();
+      while (!row.querySelector('.highlight')) await frame();
+      await frame();
+      const [moving] = row.querySelector('.highlight')!.getAnimations();
+      const spins = [...document.querySelectorAll('.globe path')].flatMap((e) => e.getAnimations().map((a) => ({ a, mine: row.contains(e), once: a.effect!.getTiming().iterations === 1 })));
+      for (const { a } of spins) a.finish();
+      const spun = spins.length === 2 && spins.every((s) => s.mine && s.once);
+      if (!moving) return { from: 0, time: 0, spun, still: !spins.length };
+      const { transform } = (moving.effect as KeyframeEffect).getKeyframes()[0]!;
+      const time = Number(moving.effect!.getTiming().duration);
+      moving.finish();
+      return { from: Math.round(parseFloat(String(transform).slice('translateY('.length))), time, spun, still: !spins.length };
+    });
+  };
+  const colors = await page.locator('.globe').evaluateAll((all) => all.map((e) => (e as SVGElement).style.getPropertyValue('--light')));
+  assert.equal(new Set(colors).size, colors.length, 'no two globes share a color');
+  await glide(0);
+  const near = await glide(1);
+  assert.equal(near.from, await top(0) - await top(1));
+  await glide(0);
+  const far = await glide(4);
+  assert.equal(far.from, await top(0) - await top(4));
+  assert.ok(near.spun && far.spun, 'only the chosen globe spins, and only once');
+  assert.ok(far.time < near.time && far.time > 0, `${far.time} ms for a long way, ${near.time} ms for a short one`);
+  assert.equal((await glide(2)).from, await top(4) - await top(2)); // Upwards too.
+  await page.waitForFunction(() => !document.querySelector('.gliding'));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const calm = await glide(0);
+  assert.ok(calm.time === 0 && calm.still);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
 test('everything clickable shows the pointing hand', { skip }, async () => {

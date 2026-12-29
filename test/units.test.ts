@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { readLines } from '../src/core/agent.ts';
+import { unusedColor } from '../src/core/colors.ts';
 import { describeAlways, describeTool, shortPath, titleFrom } from '../src/core/describe.ts';
 import { Store } from '../src/core/store.ts';
 import { findServer, findShells, Terminals, type SpawnPty } from '../src/core/terminal.ts';
 import type { Conversation, EngineEvent } from '../src/shared/types.ts';
-import { FAR, hueOf, NEAR } from '../src/ui/globe.ts';
+import { FAR, globeColor, NEAR } from '../src/ui/globe.ts';
 import { tempDir } from './support/claude-env.ts';
 
 function fakeTerminals() {
@@ -124,11 +124,22 @@ test('attachment names cannot escape their folder', async () => {
   assert.throws(() => store.saveItems('../x', () => []));
 });
 
-test('a globe keeps its color, every color gets used, and it turns without a seam', () => {
-  const ids = Array.from({ length: 300 }, (_, i) => createHash('sha1').update(String(i)).digest('hex'));
-  const hues = ids.map(hueOf);
-  assert.deepEqual(ids.map(hueOf), hues);
-  assert.equal(new Set(hues).size, 12);
+test('a new conversation never gets a color that is in use, nor one close to the last', () => {
+  const gap = (a: number, b: number) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
+  const used: number[] = []; // Latest first.
+  for (let i = 0; i < 100; i++) {
+    const next = unusedColor(used);
+    assert.ok(!used.includes(next), `conversation ${i + 1} repeats a color`);
+    if (i && i < 48) assert.ok(gap(next, used[0]!) >= 1 / 8, `conversation ${i + 1} is too close to the one before`);
+    used.unshift(next);
+  }
+  assert.equal(new Set(used.slice(-12).map((c) => Math.round(c * 12))).size, 12); // All the main colors first.
+  assert.equal(new Set(used.map((c) => globeColor(c).light)).size, 100);
+  const freed = used.pop()!;
+  assert.equal(unusedColor(used), freed); // A deleted conversation's main color can be used again.
+});
+
+test('a globe turns without a seam', () => {
   for (const { spin } of [NEAR, FAR]) {
     const lines = (d: string) => d.split('M').filter(Boolean).sort();
     assert.deepEqual(lines(spin.at(-1)!), lines(spin[0]!));

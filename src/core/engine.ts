@@ -7,6 +7,7 @@ import type {
   ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TerminalInfo, TermHistory, ToolItem, Trust, Upload,
 } from '../shared/types.ts';
 import { Agent, type AgentEvent } from './agent.ts';
+import { unusedColor } from './colors.ts';
 import { describeAlways, describeEdit, describeTool, digest, titleFrom } from './describe.ts';
 import * as git from './git.ts';
 import { findCommand, versionOf } from './locate.ts';
@@ -67,6 +68,14 @@ export class ParleyEngine implements Engine {
       // Nothing is running yet, whatever was true when the app last closed.
       this.threads.set(info.id, { info: { ...info, effort: info.effort ?? 'default', status: 'idle' }, items: null, asks: new Map(), live: new Map() });
     }
+    // Conversations from before colors were saved get one now, oldest first.
+    const plain = (await this.list()).filter((c) => c.color === undefined).sort((a, b) => a.updatedAt - b.updatedAt);
+    for (const info of plain) info.color = this.freshColor();
+    if (plain.length) this.store.saveIndex(() => this.index());
+  }
+  private freshColor(): number {
+    const latest = [...this.threads.values()].map((t) => t.info).sort((a, b) => b.updatedAt - a.updatedAt);
+    return unusedColor(latest.map((c) => c.color).filter((c) => c !== undefined));
   }
 
   onEvent(fn: (e: EngineEvent) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -114,7 +123,7 @@ export class ParleyEngine implements Engine {
     const now = Date.now();
     const info: Conversation = {
       id: randomUUID(), title: UNNAMED, titled: false, cwd: full, trust: 'ask', model: 'default', effort: 'default',
-      createdAt: now, updatedAt: now, preview: '', unread: false, status: 'idle',
+      createdAt: now, updatedAt: now, preview: '', unread: false, status: 'idle', color: this.freshColor(),
     };
     const t: Thread = { info, items: [], asks: new Map(), live: new Map() };
     this.threads.set(info.id, t);

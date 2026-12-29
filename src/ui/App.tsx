@@ -78,7 +78,7 @@ export function App() {
   const files = changes?.files.length ?? 0;
 
   return (
-    <div className={`app ${conversation ? `trust-${conversation.trust}` : 'trust-ask'} ${panels.length ? 'with-panel' : ''}`}
+    <div className={`app ${panels.length ? 'with-panel' : ''}`}
       onDragOver={(e) => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) setDropping(true); }}
       onDragLeave={(e) => { if (!e.relatedTarget) setDropping(false); }} onDrop={(e) => void onDrop(e)}>
       <Sidebar />

@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
-import { Icon, threadTime } from './bits.tsx';
+import { Icon, threadTime, TRUST } from './bits.tsx';
 import { highlight, languageOf, Markdown } from './markdown.tsx';
 import { Dots } from './Sidebar.tsx';
 import { attempt, engine, runInTerminal, useStore } from './store.ts';
@@ -97,7 +97,7 @@ const Bubble = memo(function Bubble({ item, tail }: { item: UserItem; tail: bool
   const images = item.attachments.filter((a) => a.thumb);
   const files = item.attachments.filter((a) => !a.thumb);
   return (
-    <div className={`mine trust-${item.trust}`}>
+    <div className="mine" title={`Sent with “${TRUST[item.trust].name}”`}>
       {images.map((a) => <img key={a.path} className="shot" src={a.thumb} alt={a.name} />)}
       {files.map((a) => <div key={a.path} className="bubble file"><Icon name="file" /> {a.name}</div>)}
       {item.text && <div className={`bubble ${tail ? 'tail' : ''}`}>{item.text}</div>}
@@ -169,7 +169,7 @@ function Questions({ id, item }: { id: string; item: QuestionItem }) {
     return (
       <>
         <div className="theirs"><div className="bubble tail">{item.questions.map((q) => <p key={q.question}>{q.question}</p>)}</div></div>
-        {item.answers && <div className={`mine trust-${item.trust ?? 'ask'}`}><div className="bubble tail">{Object.values(item.answers).join('\n')}</div></div>}
+        {item.answers && <div className="mine" title={item.trust && `Sent with “${TRUST[item.trust].name}”`}><div className="bubble tail">{Object.values(item.answers).join('\n')}</div></div>}
       </>
     );
   }

@@ -32,13 +32,13 @@ Details that shaped it:
 
 **Electron rather than SwiftUI.** SwiftUI would be smaller and more native. But this app is mostly formatted text, highlighted code, a terminal emulator and a web preview, which are things the web platform already does very well. Electron also means the full interface can be tested by a browser automation tool. The cost is a much larger download and more memory.
 
-**Color carries permission.** Messages apps made blue and green bubbles mean something. Here they answer the question that matters when you look back over an agent's work: what was it allowed to do when I said this? The mode is stored on each message, not looked up later.
+**A badge carries permission, and color is yours.** "Edit freely" and "Plan only" put a badge on the conversation's globe, and the same symbols are in the menu under the message box. "Ask first" is the usual mode, so it has no badge. The mode is also stored on each message, not looked up later, because looking back over an agent's work the question is what it was allowed to do when you said this.
 
 **One switch for light and dark.** Styles, the terminal and the page in the preview all follow `prefers-color-scheme`. Choosing a theme only tells Electron to answer that question differently, so nothing needs to know there is a choice. It's saved in `settings.json`, which is read before the window opens so it never flashes the wrong color.
 
-**The color theme stands in for blue, and only blue.** `--accent` is the color of "Ask first", the usual mode. Green and violet keep meaning "Edit freely" and "Plan only", so they aren't offered as themes.
+**The color theme is one variable.** Everything colored uses `--accent`, and nothing else changes it, so your color means the same thing everywhere. Each theme is dark enough for white text.
 
-**A conversation's globe is worked out, not drawn.** `globe.ts` places its lines on a tilted sphere and hands the browser one gap's worth of turning, which it repeats. The color comes from the conversation's id, so there is nothing to save, and it never changes when a conversation is renamed. With Reduce Motion on, the globe stays still and only the flash remains, slowed down.
+**A conversation's globe is worked out, not drawn.** `globe.ts` places its lines on a tilted sphere and hands the browser one gap's worth of turning, which it repeats. Its color is picked when the conversation is created and saved with it. `unusedColor` looks at every color in use, so no two conversations match, and a new one looks nothing like the latest few. With Reduce Motion on, the globe stays still and only the flash remains, slowed down.
 
 **Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed. Terminals work the same way: they share one space with one or two on show, and the hidden ones keep the size they'd be shown at, so switching never disturbs a running program. The tabs and the split button only appear once there are two.
 

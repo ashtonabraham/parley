@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Conversation, Effort, Trust } from '../shared/types.ts';
-import { EFFORT, Icon, Menu, TRUST } from './bits.tsx';
+import { Badge, EFFORT, Icon, Menu, TRUST } from './bits.tsx';
 import { toUpload } from './files.ts';
 import { attempt, draftOf, editDraft, engine, getState, sendDraft, useStore } from './store.ts';
 
@@ -76,7 +76,7 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
   const efforts = models.find((m) => m.value === c.model)?.efforts ?? [];
 
   return (
-    <div className={`composer trust-${c.trust}`}>
+    <div className="composer">
       {hints.length > 0 && (
         <ul className="hints" role="listbox" id="hints" aria-label="Suggestions">
           {hints.map((h, i) => <li key={h.value} id={`hint-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => { e.preventDefault(); accept(h); }} onMouseEnter={() => setAt(i)}><b>{token?.kind === '/' ? `/${h.value}` : h.value}</b>{h.about && <small>{h.about}</small>}</li>)}
@@ -109,8 +109,8 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
       </div>
       <div className="composer-foot">
         <Menu label="How much Claude can do without asking" className="chip" up value={c.trust} onPick={(v) => void attempt(engine.setTrust(c.id, v as Trust))}
-          options={(Object.keys(TRUST) as Trust[]).map((t) => ({ value: t, label: TRUST[t].name, about: TRUST[t].about, lead: <i className={`swatch trust-${t}`} /> }))}>
-          <i className={`swatch trust-${c.trust}`} />{TRUST[c.trust].name}<Icon name="down" size={12} />
+          options={(Object.keys(TRUST) as Trust[]).map((t) => ({ value: t, label: TRUST[t].name, about: TRUST[t].about, lead: <Badge trust={t} /> }))}>
+          <Badge trust={c.trust} />{TRUST[c.trust].name}<Icon name="down" size={12} />
         </Menu>
         <span className="gap" />
         {efforts.length > 0 && (
