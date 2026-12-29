@@ -36,7 +36,7 @@ Details that shaped it:
 
 **One switch for light and dark.** Styles, the terminal and the page in the preview all follow `prefers-color-scheme`. Choosing a theme only tells Electron to answer that question differently, so nothing needs to know there is a choice. It's saved in `settings.json`, which is read before the window opens so it never flashes the wrong color.
 
-**Light and dark fade as one picture.** Styles, the terminal and the preview all follow the Mac's setting, and each would need its own fade. Instead `theme.ts` uses a view transition: the browser keeps a picture of the window as it was and fades from it to the live one. The sidebar is see-through, and the Mac changes the layer behind it all at once, so the sidebar turns solid just before that and see-through again as the fade ends.
+**Light and dark fade as one picture.** Styles, the terminal and the preview all follow the Mac's setting, and each would need its own fade. Instead `theme.ts` uses a view transition: the browser keeps a picture of the window as it was, and fades it away on top of the live one. The live window stays out of the transition, because the browser won't let you click anything that's in one. The sidebar is see-through, and the Mac changes the layer behind it all at once, so the sidebar turns solid just before that and see-through again as the fade ends. Click again partway and the picture fades back in from there; the theme changes back at the end, while the picture still hides it.
 
 **The color theme is one variable.** Everything colored uses `--accent`, and nothing else changes it, so your color means the same thing everywhere. Each theme is dark enough for white text.
 

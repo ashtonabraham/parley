@@ -5,7 +5,7 @@ import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, sti
 import { playSnap, warmUp } from './snap.ts';
 import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
 import { SunMoon } from './SunMoon.tsx';
-import { darkQuery, setTheme } from './theme.ts';
+import { switchTheme, useDark } from './theme.ts';
 
 export function NewButton({ children, className, label = 'New conversation' }: { children: React.ReactNode; className: string; label?: string }) {
   const conversations = useStore((s) => s.conversations);
@@ -94,14 +94,9 @@ function AccentMenu() {
 }
 
 function ThemeButton() {
-  const [dark, setDark] = useState(darkQuery.matches);
-  useEffect(() => {
-    const onChange = () => setDark(darkQuery.matches);
-    darkQuery.addEventListener('change', onChange);
-    return () => darkQuery.removeEventListener('change', onChange);
-  }, []);
+  const dark = useDark();
   const next = dark ? 'light' : 'dark';
-  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} onPointerEnter={warmUp} onClick={() => { playSnap(); void attempt(setTheme(next)); }}><SunMoon sun={dark} /></button>;
+  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} data-theme-button onPointerEnter={warmUp} onClick={() => { playSnap(); void attempt(switchTheme()); }}><SunMoon sun={dark} /></button>;
 }
 
 /**

@@ -106,13 +106,14 @@ test('one click switches light and dark, it reaches the terminal, and is remembe
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   if (await isDark(page)) { await page.getByRole('button', { name: 'Switch to light' }).click(); await page.locator('.moon').waitFor(); await page.locator('.moon .disc').evaluate((e) => { for (const a of e.getAnimations()) a.finish(); }); }
   for (const [name, dark, main, terminal] of [['dark', true, 'rgb(30, 30, 31)', 'rgb(30, 30, 30)'], ['light', false, 'rgb(255, 255, 255)', 'rgb(255, 255, 255)']] as const) {
-    await page.getByRole('button', { name: `Switch to ${name}` }).click();
-    // The moon bends into the sun, or back: a shape partway between the two.
-    const { moving, shapes } = await page.locator('.sun-moon .disc').evaluate(async (e, sun) => {
+    // The moon bends into the sun, or back: a shape partway between the two. It's quick, so look from the moment of the click.
+    const { moving, shapes } = await page.getByRole('button', { name: `Switch to ${name}` }).evaluate(async (button, sun) => {
+      const e = button.querySelector('.disc')!;
+      button.click();
       while (!e.closest(sun ? '.sun' : '.moon')) await new Promise(requestAnimationFrame);
       const all = e.getAnimations() as CSSTransition[];
       const shape = (at: number) => { for (const a of all) { a.pause(); a.currentTime = at; } return getComputedStyle(e).getPropertyValue('d'); };
-      const shapes = [shape(0), shape(225), shape(449)];
+      const shapes = [shape(0), shape(110), shape(219)];
       for (const a of all) a.finish();
       return { moving: all.map((a) => a.transitionProperty).sort(), shapes };
     }, dark);
@@ -143,10 +144,18 @@ test('light and dark fade into each other, and the sidebar is solid while the Ma
   const still = () => page.waitForFunction(() => !document.getAnimations().some((a) => (a.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition')) && !('covered' in document.documentElement.dataset));
   const { height, edge } = await page.evaluate(() => ({ height: innerHeight, edge: document.querySelector('.paper')!.getBoundingClientRect().left }));
   /** How bright and how solid the window is at a point: an empty bit of the chat, and of the sidebar. */
-  const look = () => app.evaluate(async ({ BrowserWindow }, { height, edge }) => {
-    const at = async (x: number) => { const [b, g, r, solid] = (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage({ x, y: height - 5, width: 2, height: 2 })).toBitmap(); return { bright: (r! + g! + b!) / 3, solid: solid! / 255 }; };
-    return { chat: await at(Math.ceil(edge) + 3), side: await at(3) };
-  }, { height, edge });
+  const look = async () => {
+    await page.evaluate(() => new Promise((drawn) => { requestAnimationFrame(() => requestAnimationFrame(drawn)); }));
+    return app.evaluate(async ({ BrowserWindow }, { height, edge }) => {
+      const at = async (x: number) => { const [b, g, r, solid] = (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage({ x, y: height - 5, width: 2, height: 2 })).toBitmap(); return { bright: (r! + g! + b!) / 3, solid: solid! / 255 }; };
+      return { chat: await at(Math.ceil(edge) + 3), side: await at(3) };
+    }, { height, edge });
+  };
+  type Look = Awaited<ReturnType<typeof look>>;
+  /** A slow machine can still be showing the picture before. Give it a moment to look right; it's checked properly after. */
+  const see = async (right: (now: Look) => boolean) => { let now = await look(); for (let i = 0; i < 40 && !right(now); i++) now = await look(); return now; };
+  const near = (a: Look, b: Look) => Math.abs(a.chat.bright - b.chat.bright) < 4;
+  const between = (now: Look) => now.chat.bright > 100 && now.chat.bright < 190;
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await still();
   const start = await isDark();
@@ -158,16 +167,22 @@ test('light and dark fade into each other, and the sidebar is solid while the Ma
     AudioBufferSourceNode.prototype.start = function (...when) { if (this.context instanceof AudioContext) played.push({ sound: [...this.buffer!.getChannelData(0)], rate: this.buffer!.sampleRate, speed: this.playbackRate.value }); start.apply(this, when); };
   });
   const heard = () => page.evaluate(() => (window as unknown as { played: { sound: number[]; rate: number; speed: number }[] }).played);
+  // Hold each fade still as it starts, so that a slow machine can't miss it.
+  await page.evaluate(() => {
+    const { animate } = Element.prototype;
+    Element.prototype.animate = function (frames, options) { const a = animate.call(this, frames, options); if ((options as KeyframeAnimationOptions).pseudoElement === '::view-transition-old(root)' && !('go' in window)) a.pause(); return a; };
+  });
   const before = await look();
   assert.ok(before.side.solid < 0.8, 'you can see through the sidebar');
 
   await button.click();
-  await page.waitForFunction(() => document.getAnimations().some((a) => (a.effect as KeyframeEffect).pseudoElement === '::view-transition-new(root)'));
-  const hold = async (time: number) => { await page.evaluate((time) => { for (const a of document.getAnimations()) { a.pause(); a.currentTime = time; } }, time); return look(); };
-  const [first, half] = [await hold(0), await hold(225)];
-  await page.evaluate(() => { for (const a of document.getAnimations()) a.finish(); });
-  await still();
-  const after = await look();
+  const fading = () => page.waitForFunction(() => document.getAnimations().some((a) => (a.effect as KeyframeEffect).pseudoElement === '::view-transition-old(root)'));
+  await fading();
+  const hold = async (time: number, right: (now: Look) => boolean) => { await page.evaluate((time) => { for (const a of document.getAnimations()) if ((a.effect as KeyframeEffect).pseudoElement === '::view-transition-old(root)') a.currentTime = time; }, time); return see(right); };
+  const finish = async () => { await page.evaluate(() => { for (const a of document.getAnimations()) if ((a.effect as KeyframeEffect).pseudoElement === '::view-transition-old(root)') a.finish(); }); await still(); };
+  const [first, half] = [await hold(0, (now) => near(now, before) && now.side.solid > 0.99), await hold(110, between)];
+  await finish();
+  const after = await see((now) => !between(now) && !near(now, before) && now.side.solid < 0.8);
   assert.equal(await isDark(), !start);
   const played = await heard();
   assert.equal(played.length, 1, 'the button snaps once');
@@ -184,11 +199,39 @@ test('light and dark fade into each other, and the sidebar is solid while the Ma
   assert.ok(Math.abs(after.chat.bright - before.chat.bright) > 150, shades);
   assert.ok(first.side.solid > 0.99 && after.side.solid < 0.8, `the sidebar is covered, then see-through again: ${shades}`);
 
-  // A second click before it's done waits its turn, and goes back.
-  await button.click();
-  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark && document.querySelector(dark ? '.sun' : '.moon'), start);
-  await button.click();
-  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark && document.querySelector(dark ? '.sun' : '.moon'), !start);
+  // Click again halfway, and it turns around from right there. These are plain clicks at a spot, so the button has to be what's under the pointer.
+  const { x, y, width, height: tall } = (await button.boundingBox())!;
+  const click = () => page.mouse.click(x + width / 2, y + tall / 2);
+  await click();
+  await fading();
+  const there = await hold(110, between);
+  await click();
+  await page.locator(start ? '.moon' : '.sun').waitFor();
+  const turned = [await hold(0, (now) => near(now, there)), await hold(55, (now) => !near(now, there)), await hold(109, (now) => near(now, after))].map((l) => l.chat.bright);
+  assert.ok(Math.abs(turned[0]! - there.chat.bright) < 4 && Math.abs(turned[1]! - there.chat.bright) > 10 && Math.abs(turned[2]! - after.chat.bright) < 4, `it goes back from there, without a jump: ${JSON.stringify({ there, turned, after })}`);
+  await finish();
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, !start);
+  assert.ok(near(await see((now) => near(now, after)), after), 'and it ends up how it was');
+
+  // However fast the clicks come, every one counts.
+  await page.evaluate(() => { Object.assign(window, { go: true }); });
+  for (let i = 0; i < 5; i++) { await click(); assert.equal(await page.locator('.sun').count(), Number(i % 2 ? !start : start), `click ${i + 1}`); }
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, start);
+  await still();
+  assert.equal(await isDark(), start);
+  // Now and then one lands on the page itself, just before a fade. The button still gets it, but only if that's where it was.
+  const suns = await button.evaluate(async (button, { x, y }) => {
+    const suns: number[] = [], note = async () => { await Promise.resolve(); suns.push(document.querySelectorAll('.sun').length); };
+    const stray = (clientX: number, clientY: number) => { document.documentElement.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX, clientY })); return note(); };
+    button.click();
+    await note();
+    await stray(x, y);
+    await stray(x + 400, y - 200);
+    await stray(x, y);
+    return suns;
+  }, { x: x + width / 2, y: y + tall / 2 });
+  assert.deepEqual(suns, [!start, start, start, !start].map(Number));
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, !start);
   await still();
 
   // With Reduce Motion on, it just switches.
@@ -196,7 +239,7 @@ test('light and dark fade into each other, and the sidebar is solid while the Ma
   await button.click();
   await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, start);
   assert.equal(await page.evaluate(() => document.getAnimations().filter((a) => (a.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition')).length), 0);
-  assert.equal((await heard()).length, 4, 'and once each time, even when the fade has to wait');
+  assert.equal((await heard()).length, 12, 'and once for every click');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
