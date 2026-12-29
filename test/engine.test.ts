@@ -1,10 +1,10 @@
 // End to end: Parley's engine ↔ the real Claude Code CLI ↔ a scripted API.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { ParleyEngine } from '../src/core/engine.ts';
-import type { Item, Status } from '../src/shared/types.ts';
+import { FOLDER, type Item, type Status } from '../src/shared/types.ts';
 import { claudePath, mockEnv, tempDir } from './support/claude-env.ts';
 import { startMock } from './support/mock-anthropic.mjs';
 
@@ -21,6 +21,8 @@ before(async () => {
     if (results.length) return [{ type: 'text', text: `Got: ${JSON.stringify(results[0]!.content).slice(0, 200)}` }];
     const write = /write (\S+)/.exec(text);
     if (write) return [{ type: 'text', text: 'Writing it now.' }, ...tool('Write', { file_path: write[1], content: 'made by the agent\n' })];
+    const look = /look inside (\S+)/.exec(text);
+    if (look) return tool('Read', { file_path: look[1] });
     if (text.includes('run a command')) return tool('Bash', { command: 'touch ran.txt', description: 'Make a file' });
     if (text.includes('which database')) return tool('AskUserQuestion', { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false, options: [{ label: 'SQLite', description: 'One file' }, { label: 'Postgres', description: 'A server' }] }] });
     if (text.includes('talk for ages')) return [{ type: 'text', text: 'blah '.repeat(4000) }];
@@ -194,6 +196,35 @@ test('images reach the model; other files are passed by path', { skip }, async (
   const sent = JSON.stringify(mock.requests.at(-1)!.messages);
   assert.match(sent, /"type":"image"/);
   assert.match(sent, /notes\.txt/);
+});
+
+test('a folder you add can be read from then on without asking, but writing there still asks', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  const folder = tempDir('shared');
+  const file = path.join(folder, 'fruit.txt');
+  writeFileSync(file, 'pineapple\n');
+  const refuse = async (items: Item[]) => { const done = until(c.id, 'idle'); await engine.answer(c.id, last(items, 'ask').id, { type: 'deny' }); await done; };
+  const restart = async () => { await engine.close(); engine = make(); await engine.load(); };
+  // Going idle without needing you first means it never asked.
+  const reads = async () => assert.match(last(await say(c.id, `look inside ${file}`), 'agent').text, /pineapple/);
+
+  await refuse(await say(c.id, `look inside ${file}`, 'needs-you'));
+  const done = until(c.id, 'idle');
+  await engine.send(c.id, `look inside ${file}`, [{ name: 'shared', mime: FOLDER, path: folder }]);
+  await done;
+  const items = await engine.items(c.id);
+  assert.match(last(items, 'agent').text, /pineapple/);
+  assert.deepEqual(last(items, 'user').attachments, [{ name: 'shared', path: folder, mime: FOLDER }]);
+  assert.match(JSON.stringify(mock.requests.at(-1)!.messages), /Attached folders:/);
+
+  await engine.setEffort(c.id, 'high'); // Sent the same way, so it mustn't undo it.
+  await reads();
+  await refuse(await say(c.id, `write ${path.join(folder, 'new.txt')}`, 'needs-you'));
+  await restart();
+  await reads();
+  rmSync(folder, { recursive: true });
+  await restart();
+  assert.match(last(await say(c.id, 'still there?'), 'agent').text, /still there\?/);
 });
 
 test('effort can change mid-conversation, reaches the model, and survives a restart', { skip }, async () => {

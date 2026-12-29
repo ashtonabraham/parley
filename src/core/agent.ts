@@ -91,6 +91,9 @@ export class Agent {
   setTrust(trust: Trust): void { this.request({ subtype: 'set_permission_mode', mode: MODES[trust] }); }
   setModel(model: string): void { this.request({ subtype: 'set_model', model }); }
 
+  /** Every folder besides the project that may be used from now on. It's the same as starting with them. */
+  setFolders(folders: string[]): void { this.request({ subtype: 'apply_flag_settings', settings: { permissions: { additionalDirectories: folders } } }); }
+
   setEffort(effort: Effort): void {
     this.request({ subtype: 'apply_flag_settings', settings: { effortLevel: effort === 'default' ? null : effort } });
   }

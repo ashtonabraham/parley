@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
+import { FOLDER } from '../shared/types.ts';
 import { Icon, threadTime, TRUST } from './bits.tsx';
 import { highlight, languageOf, Markdown } from './markdown.tsx';
 import { Dots } from './Sidebar.tsx';
@@ -99,7 +100,7 @@ const Bubble = memo(function Bubble({ item, tail }: { item: UserItem; tail: bool
   return (
     <div className="mine" title={`Sent with “${TRUST[item.trust].name}”`}>
       {images.map((a) => <img key={a.path} className="shot" src={a.thumb} alt={a.name} />)}
-      {files.map((a) => <div key={a.path} className="bubble file"><Icon name="file" /> {a.name}</div>)}
+      {files.map((a) => <div key={a.path} className="bubble file"><Icon name={a.mime === FOLDER ? 'folder' : 'file'} /> {a.name}</div>)}
       {item.text && <div className={`bubble ${tail ? 'tail' : ''}`}>{item.text}</div>}
     </div>
   );

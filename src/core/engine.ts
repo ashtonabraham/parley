@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import type {
   AgentItem, AskItem, Attachment, Changes, Conversation, Decision, Effort, Engine, EngineEvent, Health, Item,
   ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TerminalInfo, TermHistory, ToolItem, Trust, Upload,
 } from '../shared/types.ts';
+import { FOLDER } from '../shared/types.ts';
 import { Agent, type AgentEvent } from './agent.ts';
 import { unusedColor } from './colors.ts';
 import { describeAlways, describeEdit, describeTool, digest, titleFrom } from './describe.ts';
@@ -193,7 +195,14 @@ export class ParleyEngine implements Engine {
     const attachments: Attachment[] = [];
     const content: Record<string, unknown>[] = [];
     const references: string[] = [];
+    const folders: string[] = [];
     for (const up of uploads) {
+      if (up.mime === FOLDER) {
+        if (!up.path) continue;
+        attachments.push({ name: up.name, path: up.path, mime: FOLDER });
+        folders.push(up.path);
+        continue;
+      }
       const data = up.data ? Buffer.from(up.data, 'base64') : null;
       const file = up.path || (data ? await this.store.addAttachment(id, up.name, data) : '');
       if (!file) continue;
@@ -203,7 +212,12 @@ export class ParleyEngine implements Engine {
         content.push({ type: 'image', source: { type: 'base64', media_type: up.mime, data: image.toString('base64') } });
       } else references.push(file);
     }
-    const body = [text.trim(), references.length ? `Attached files:\n${references.map((r) => `- ${r}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
+    const listed = (title: string, paths: string[]): string => (paths.length ? `${title}:\n${paths.map((p) => `- ${p}`).join('\n')}` : '');
+    const body = [text.trim(), listed('Attached folders', folders), listed('Attached files', references)].filter(Boolean).join('\n\n');
+    if (folders.some((f) => !t.info.folders?.includes(f))) {
+      t.info.folders = [...new Set([...(t.info.folders ?? []), ...folders])];
+      t.agent?.setFolders(t.info.folders); // One that's already running. Otherwise it starts with them.
+    }
     if (body) content.push({ type: 'text', text: body });
 
     // A reply sent while something is waiting on you answers it: no, do this instead.
@@ -275,8 +289,9 @@ export class ParleyEngine implements Engine {
     if (!command) { this.note(t, 'Claude Code isn’t installed on this computer, so there’s nobody to reply. Install it, then send your message again.', 'problem'); return null; }
     if (!(await stat(t.info.cwd).catch(() => null))) { this.note(t, `The folder ${t.info.cwd} has moved or been deleted.`, 'problem'); return null; }
     if (t.agent?.alive) return t.agent; // Started while we were checking.
+    const folders = (t.info.folders ?? []).filter((f) => existsSync(f)); // You may have moved one since.
     const agent: Agent = new Agent(
-      { command, cwd: t.info.cwd, env: this.opts.env, trust: t.info.trust, model: t.info.model, effort: t.info.effort, resume: t.info.sessionId, readableDirs: [this.store.attachments] },
+      { command, cwd: t.info.cwd, env: this.opts.env, trust: t.info.trust, model: t.info.model, effort: t.info.effort, resume: t.info.sessionId, readableDirs: [this.store.attachments, ...folders] },
       (e) => { if (t.agent === agent) this.onAgent(t, agent, e); },
     );
     t.agent = agent;

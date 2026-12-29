@@ -12,6 +12,7 @@ function run(command: string): boolean {
   if (command.startsWith('open:')) void select(command.slice(5));
   else if (command === 'new') document.querySelector<HTMLButtonElement>('.sidebar-top .icon-btn')?.click();
   else if (command === 'find') document.querySelector<HTMLButtonElement>('.search button')?.click();
+  else if (command === 'attach') { const picker = document.querySelector<HTMLInputElement>('.composer input[type=file]'); if (!picker) return false; picker.click(); }
   else if (command === 'stop') { if (selected) void attempt(engine.stop(selected)); }
   else if (command === 'previous') step(-1);
   else if (command === 'next') step(1);
@@ -21,7 +22,7 @@ function run(command: string): boolean {
   else return false;
   return true;
 }
-const KEYS: Record<string, string> = { n: 'new', k: 'find', '.': 'stop', '{': 'previous', '}': 'next', '[': 'previous', ']': 'next', '1': 'changes', '2': 'terminal', '3': 'preview', '0': 'all', Enter: 'allow' };
+const KEYS: Record<string, string> = { n: 'new', k: 'find', u: 'attach', '.': 'stop', '{': 'previous', '}': 'next', '[': 'previous', ']': 'next', '1': 'changes', '2': 'terminal', '3': 'preview', '0': 'all', Enter: 'allow' };
 
 function Title({ id, title }: { id: string; title: string }) {
   const [editing, setEditing] = useState(false);

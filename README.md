@@ -12,6 +12,7 @@ A Mac app for working with Claude Code the way you'd message a person. You ask, 
 - **Decide.** Edits and commands arrive as a card with the actual diff or command. Allow it, always allow it, or say no and what you'd rather have.
 - **See how much freedom you gave.** A pencil on a conversation's globe means Claude can edit freely, a checklist means it can only plan, and no badge means it asks first. Point at one of your messages to see which it was sent under.
 - **Review.** Read every change since your last commit, comment on a line to send it back, and tick files off. If a file changes after you ticked it, the tick comes off. Only reviewed files can be committed.
+- **Add what it needs.** The plus button beside the message box adds files, photos or a whole folder, and lists your project's files and slash commands. Claude can use a folder you add the way it uses the project, under the same rules, for the rest of that conversation.
 - **Choose the model and effort.** Pick both under the message box, per conversation, even partway through.
 - **Find it again.** Conversations are named after what they're about, and the name keeps up as the work moves on. Double-click a name to choose your own, or right-click for more.
 - **Your colors.** Parley matches your Mac until you click the sun or moon at the bottom of the sidebar. The dot beside it changes the color theme.

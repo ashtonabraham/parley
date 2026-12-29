@@ -19,13 +19,15 @@ let mock: Awaited<ReturnType<typeof startMock>>;
 let browser: Browser;
 let page: Page;
 let project: string;
+let shared: string;
 const problems: string[] = [];
 
 before(async () => {
   if (skip) return;
   project = makeProject(tempDir('ui'));
+  shared = tempDir('shared');
   mock = await startMock(agent(project), { delay: 3, title });
-  app = await serve({ dir: tempDir('data'), env: mockEnv(mock.url), command: claudePath!, pick: () => project });
+  app = await serve({ dir: tempDir('data'), env: mockEnv(mock.url), command: claudePath!, pick: (purpose) => (purpose === 'add' ? shared : project) });
   browser = await chromium!.launch({ executablePath: process.env.CHROME || undefined });
   page = await browser.newPage({ viewport: { width: 1320, height: 840 }, deviceScaleFactor: shots ? 2 : 1 });
   page.on('pageerror', (e) => problems.push(e.message));
@@ -342,6 +344,61 @@ test('typing @ and / offers files and commands', { skip }, async () => {
   await box.pressSequentially('/comp');
   await page.getByRole('option', { name: /\/compact/ }).waitFor();
   await page.keyboard.press('Escape');
+  await box.fill('');
+});
+
+test('the plus button adds files and folders, and brings up the lists of files and commands', { skip }, async () => {
+  const box = page.getByRole('textbox', { name: 'Message' });
+  const plus = page.getByRole('button', { name: 'Add files and more' });
+  const pick = async (name: string) => { await plus.click(); await page.getByRole('menuitem', { name }).click(); };
+  await plus.click();
+  assert.deepEqual((await page.getByRole('menuitem').allInnerTexts()).map((t) => t.split('\n')), [['Add files or photos', '⌘U'], ['Add folder'], ['Mention a project file', '@'], ['Slash commands', '/']]);
+  await shot('8-plus');
+  await page.keyboard.press('Escape');
+
+  // Files, from the menu and from the keyboard. Then a folder, which can't be added twice.
+  for (const [name, open] of [['one.txt', () => pick('Add files or photos')], ['two.txt', () => box.press('ControlOrMeta+u')]] as const) {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), open()]);
+    assert.ok(chooser.isMultiple());
+    await chooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('hi') });
+    await page.locator('.tray li', { hasText: name }).waitFor();
+  }
+  const folder = page.locator('.tray li', { hasText: path.basename(shared) });
+  await pick('Add folder');
+  await folder.waitFor();
+  await pick('Add folder');
+  await page.waitForFunction(() => document.activeElement?.id === 'composer');
+  assert.equal(await page.locator('.tray li').count(), 3);
+  await shot('8-added');
+  await say('What do you see?');
+  await page.locator('.mine').last().getByText(path.basename(shared)).waitFor();
+  assert.equal(await page.locator('.mine').last().locator('.bubble.file').count(), 3);
+  await thread().getByText('Happy to help').last().waitFor();
+  await idle();
+
+  // A command goes in front of what you've typed. The whole list can be reached, and put away and brought back.
+  await box.fill('the login page');
+  await pick('Slash commands');
+  await page.getByRole('option').first().waitFor();
+  assert.equal(await box.inputValue(), '/the login page');
+  const all = await page.getByRole('option').count();
+  assert.ok(all > 7, `${all} commands`);
+  await page.keyboard.press('ArrowUp');
+  await page.waitForFunction(() => { const e = document.querySelector('.hints [aria-selected=true]:last-child'); if (!e) return false; const a = e.getBoundingClientRect(), b = e.parentElement!.getBoundingClientRect(); return a.top >= b.top && a.bottom <= b.bottom; });
+  await page.keyboard.press('ArrowDown');
+  await shot('8-commands');
+  await page.keyboard.press('Escape');
+  await page.getByRole('listbox').waitFor({ state: 'detached' });
+  await pick('Slash commands');
+  const first = await page.getByRole('option').first().locator('b').innerText();
+  await page.waitForFunction(() => document.activeElement?.id === 'composer');
+  await page.keyboard.press('Enter');
+  assert.equal(await box.inputValue(), `${first} the login page`);
+
+  await box.fill('Look at');
+  await pick('Mention a project file');
+  await page.getByRole('option', { name: 'store.js' }).click();
+  assert.equal(await box.inputValue(), 'Look at @store.js ');
   await box.fill('');
 });
 

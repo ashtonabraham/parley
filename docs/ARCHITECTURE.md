@@ -40,6 +40,8 @@ Details that shaped it:
 
 **A conversation's globe is worked out, not drawn.** `globe.ts` places its lines on a tilted sphere and hands the browser one gap's worth of turning, which it repeats. Its color is picked when the conversation is created and saved with it. `unusedColor` looks at every color in use, so no two conversations match, and a new one looks nothing like the latest few. With Reduce Motion on, the globe stays still and only the flash remains, slowed down.
 
+**A folder you add is access, not just a path.** Claude Code asks before reading outside the project. Adding a folder tells it, even mid-conversation, to treat that folder like the project: reading is free, and changing files follows the conversation's mode. The list is saved with the conversation and handed over again each time Claude Code starts, minus any folder that no longer exists.
+
 **Panels move without restarting.** Changes, terminal and preview can be open together, stacked or side by side depending on room. They're always siblings in one grid and only their placement changes, so rearranging them never restarts a shell or reloads the page being previewed. Terminals work the same way: they share one space with one or two on show, and the hidden ones keep the size they'd be shown at, so switching never disturbs a running program. The tabs and the split button only appear once there are two.
 
 **Reviewed is a fingerprint, not a flag.** Ticking a file stores a hash of its diff. When the agent edits it again the hash no longer matches, and the tick clears itself. Commits are limited to files whose tick still holds, so you can't commit code you haven't seen by accident.

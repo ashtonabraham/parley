@@ -12,7 +12,7 @@ const engine = Object.fromEntries(ENGINE_METHODS.map((m) => [m, (...args: unknow
 const bridge: Bridge = {
   engine: engine as unknown as Bridge['engine'],
   shell: {
-    pickFolder: () => call('pick-folder') as Promise<string | null>,
+    pickFolder: (purpose) => call('pick-folder', purpose) as Promise<string | null>,
     openExternal: (url) => call('open-external', url) as Promise<void>,
     capture: (rect) => call('capture', rect) as Promise<string | null>,
     pathForFile: (file) => webUtils.getPathForFile(file),

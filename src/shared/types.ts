@@ -29,6 +29,8 @@ export interface Conversation {
   status: Status;
   /** Its globe's place on the ring of colors, from 0 to 1. */
   color: number;
+  /** Folders you added. The agent may use them just as it does the project. */
+  folders?: string[];
 }
 
 export interface Attachment {
@@ -38,6 +40,9 @@ export interface Attachment {
   /** Small data URL for images, shown in the thread. */
   thumb?: string;
 }
+
+/** The type of an attachment that is a whole folder. */
+export const FOLDER = 'inode/directory';
 
 /** An attachment on its way in. Pasted data has no path yet. */
 export interface Upload {
@@ -175,7 +180,8 @@ export const THEMES: readonly Theme[] = ['system', 'light', 'dark'];
 
 /** Things only the desktop shell can do. */
 export interface Shell {
-  pickFolder(): Promise<string | null>;
+  /** Choose a project to work on, or a folder to add to the conversation. */
+  pickFolder(purpose?: 'project' | 'add'): Promise<string | null>;
   openExternal(url: string): Promise<void>;
   /** Photograph part of the window. Null where unsupported. */
   capture(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;

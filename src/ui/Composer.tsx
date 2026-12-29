@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { Conversation, Effort, Trust } from '../shared/types.ts';
-import { Badge, EFFORT, Icon, Menu, TRUST } from './bits.tsx';
+import { FOLDER, type Conversation, type Effort, type Trust } from '../shared/types.ts';
+import { Badge, EFFORT, Icon, Menu, projectName, TRUST, type MenuOption } from './bits.tsx';
 import { toUpload } from './files.ts';
-import { attempt, draftOf, editDraft, engine, getState, sendDraft, useStore } from './store.ts';
+import { attempt, draftOf, editDraft, engine, getState, sendDraft, shell, useStore } from './store.ts';
 
 interface Hint { value: string; about?: string }
 
@@ -24,9 +24,11 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
   const draft = useStore((s) => draftOf(s, c.id));
   const models = useStore((s) => s.models);
   const commands = useStore((s) => s.commands);
+  const tracked = useStore((s) => s.changes[c.id]?.repo);
   const [hints, setHints] = useState<Hint[]>([]);
   const [at, setAt] = useState(0);
   const [caret, setCaret] = useState(0);
+  const [asked, setAsked] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const token = tokenAt(draft.text, caret);
@@ -44,22 +46,52 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
     if (!token) { setHints([]); return; }
     if (token.kind === '/') {
       setHints(commands.filter((x) => x.name.toLowerCase().includes(token.query.toLowerCase()))
-        .sort((a, b) => Number(b.name.startsWith(token.query)) - Number(a.name.startsWith(token.query))).slice(0, 7).map((x) => ({ value: x.name, about: x.description })));
+        .sort((a, b) => Number(b.name.startsWith(token.query)) - Number(a.name.startsWith(token.query))).map((x) => ({ value: x.name, about: x.description })));
       return;
     }
     let stale = false;
     void engine.findFiles(c.id, token.query).then((files) => { if (!stale) setHints(files.map((value) => ({ value }))); }, () => {});
     return () => { stale = true; };
-  }, [token?.kind, token?.query, c.id, commands]);
+  }, [token?.kind, token?.query, c.id, commands, asked]);
+  useEffect(() => { document.getElementById(`hint-${at}`)?.scrollIntoView({ block: 'nearest' }); }, [at]);
 
-  const accept = (hint: Hint) => {
-    if (!token) return;
-    const insert = `${token.kind}${hint.value} `;
-    editDraft(c.id, { text: draft.text.slice(0, token.from) + insert + draft.text.slice(caret) });
-    const pos = token.from + insert.length;
+  /** Replace part of the message, and leave the cursor after what was put in. */
+  const type = (from: number, to: number, text: string) => {
+    editDraft(c.id, { text: draft.text.slice(0, from) + text + draft.text.slice(to) });
+    const pos = from + text.length;
     setCaret(pos);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(pos, pos); });
   };
+  const accept = (hint: Hint) => {
+    if (!token) return;
+    type(token.from, caret, `${token.kind}${hint.value} `);
+  };
+
+  /** Types "@" or "/" for you, which brings up its list. */
+  const suggest = (kind: '@' | '/') => {
+    setAsked(asked + 1); // It may be there already, with its list put away.
+    if (token?.kind === kind) return type(caret, caret, '');
+    // A command only counts at the very start of a message, in place of any other.
+    if (kind === '/') return type(0, /^(\/[\w:-]*)?/.exec(draft.text)![0].length, '/');
+    const from = Math.min(caret, draft.text.length);
+    type(from, from, /\S$/.test(draft.text.slice(0, from)) ? ' @' : '@');
+  };
+
+  const addFolder = async () => {
+    const path = await attempt(shell.pickFolder('add'));
+    const { uploads } = draftOf(getState(), c.id);
+    if (path && !uploads.some((u) => u.path === path)) editDraft(c.id, { uploads: [...uploads, { name: projectName(path), mime: FOLDER, path }] });
+    input.current?.focus();
+  };
+
+  const icon = (name: 'clip' | 'folder' | 'mention' | 'slash') => <span className="menu-icon"><Icon name={name} size={18} /></span>;
+  const extras: (MenuOption & { pick: () => void })[] = [
+    { value: 'files', label: 'Add files or photos', keys: '⌘U', lead: icon('clip'), pick: () => picker.current?.click() },
+    { value: 'folder', label: 'Add folder', lead: icon('folder'), pick: () => void addFolder() },
+    // The list of files comes from Git, so without it there is nothing to offer.
+    ...(tracked === false ? [] : [{ value: 'mention', label: 'Mention a project file', keys: '@', lead: icon('mention'), pick: () => suggest('@') }]),
+    ...(commands.length ? [{ value: 'commands', label: 'Slash commands', keys: '/', lead: icon('slash'), pick: () => suggest('/') }] : []),
+  ];
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return; // Mid-way through typing a Japanese or Chinese word, say.
@@ -79,13 +111,13 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
     <div className="composer">
       {hints.length > 0 && (
         <ul className="hints" role="listbox" id="hints" aria-label="Suggestions">
-          {hints.map((h, i) => <li key={h.value} id={`hint-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => { e.preventDefault(); accept(h); }} onMouseEnter={() => setAt(i)}><b>{token?.kind === '/' ? `/${h.value}` : h.value}</b>{h.about && <small>{h.about}</small>}</li>)}
+          {hints.map((h, i) => <li key={h.value} id={`hint-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => { e.preventDefault(); accept(h); }} onMouseMove={() => setAt(i)}><b>{token?.kind === '/' ? `/${h.value}` : h.value}</b>{h.about && <small>{h.about}</small>}</li>)}
         </ul>
       )}
       {(draft.uploads.length > 0 || draft.comments.length > 0) && (
         <ul className="tray">
           {draft.uploads.map((u, i) => (
-            <li key={`${u.name}-${i}`}>{u.thumb ? <img src={u.thumb} alt="" /> : <Icon name="file" />}<span>{u.name}</span>
+            <li key={`${u.name}-${i}`}>{u.thumb ? <img src={u.thumb} alt="" /> : <Icon name={u.mime === FOLDER ? 'folder' : 'file'} />}<span title={u.path}>{u.name}</span>
               <button type="button" aria-label={`Remove ${u.name}`} onClick={() => editDraft(c.id, { uploads: draft.uploads.filter((_, n) => n !== i) })}><Icon name="close" size={12} /></button></li>
           ))}
           {draft.comments.map((m) => (
@@ -95,7 +127,7 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
         </ul>
       )}
       <div className="composer-row">
-        <button type="button" className="round" aria-label="Attach files" title="Attach files" onClick={() => picker.current?.click()}><Icon name="plus" size={18} /></button>
+        <Menu label="Add files and more" className="round" up options={extras} onPick={(v) => extras.find((o) => o.value === v)!.pick()}><Icon name="plus" size={18} /></Menu>
         <input ref={picker} type="file" multiple hidden onChange={(e) => { void attach(c.id, [...(e.currentTarget.files ?? [])]); e.currentTarget.value = ''; }} />
         <div className="field">
           <textarea id="composer" ref={input} rows={1} value={draft.text} placeholder="Message Claude" aria-label="Message" aria-controls={hints.length ? 'hints' : undefined} aria-activedescendant={hints.length ? `hint-${at}` : undefined}
