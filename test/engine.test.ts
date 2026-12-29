@@ -27,7 +27,7 @@ before(async () => {
     if (text.includes('which database')) return tool('AskUserQuestion', { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false, options: [{ label: 'SQLite', description: 'One file' }, { label: 'Postgres', description: 'A server' }] }] });
     if (text.includes('talk for ages')) return [{ type: 'text', text: 'blah '.repeat(4000) }];
     return [{ type: 'text', text: `You said **${text.split('\n').at(-1)}**` }];
-  }, { delay: 1, title: (text: string) => (/walrus/.test(text) ? 'Walrus facts' : /hello there/.test(text) ? 'Friendly greeting' : 'A named conversation') });
+  }, { delay: 1, title: (text: string) => (/walrus/.test(text) ? 'Walrus facts' : /hello there/.test(text) ? 'Friendly greeting' : /trading/.test(text) ? 'Steam game cards Next.js project' : 'A named conversation') });
   env = mockEnv(mock.url);
   engine = make();
   await engine.load();
@@ -152,12 +152,16 @@ test('conversations survive a restart, with the agent’s memory intact', { skip
   assert.match(JSON.stringify(mock.requests.at(-1)!.messages), /pineapple/);
 });
 
-test('conversations keep their colors, and ones from before colors existed get their own', { skip }, async () => {
-  const mine = [await engine.create(tempDir('proj')), await engine.create(tempDir('proj')), await engine.create(tempDir('proj'))];
+test('a project has one color, no other has the same, and it is kept', { skip }, async () => {
+  const [one, two] = [tempDir('proj'), tempDir('proj')];
+  const mine = [await engine.create(one), await engine.create(two), await engine.create(one)];
   const colors = async () => { const all = await engine.list(); return mine.map((c) => all.find((x) => x.id === c.id)!.color); };
+  const apart = async () => { const all = await engine.list(); assert.equal(new Set(all.map((c) => c.color)).size, new Set(all.map((c) => c.cwd)).size); };
   const before = await colors();
-  assert.equal(new Set((await engine.list()).map((c) => c.color)).size, (await engine.list()).length);
-  const restart = async (edit = (saved: { id: string; color?: number }[]) => saved) => {
+  assert.equal(before[0], before[2]);
+  await apart();
+  type Saved = { id: string; color?: number; updatedAt: number };
+  const restart = async (edit = (saved: Saved[]) => saved) => {
     await engine.close();
     const index = path.join(dir, 'conversations.json');
     writeFileSync(index, JSON.stringify(edit(JSON.parse(readFileSync(index, 'utf8')))));
@@ -166,12 +170,17 @@ test('conversations keep their colors, and ones from before colors existed get t
   };
   await restart();
   assert.deepEqual(await colors(), before);
+  // From before colors were saved.
   await restart((saved) => saved.map(({ color, ...rest }) => (rest.id === mine[0]!.id ? { ...rest, color: color! } : rest)));
   const given = await colors();
-  assert.equal(given[0], before[0]);
-  assert.equal(new Set((await engine.list()).map((c) => c.color)).size, (await engine.list()).length);
+  assert.deepEqual([given[0], given[2]], [before[0], before[0]]);
+  await apart();
+  // From when each conversation had its own: the project keeps the latest one's.
+  await restart((saved) => saved.map((c) => (c.id === mine[0]!.id ? { ...c, color: 0.111 } : c.id === mine[2]!.id ? { ...c, color: 0.222, updatedAt: Date.now() + 1000 } : c)));
+  const joined = await colors();
+  assert.deepEqual(joined, [0.222, given[1], 0.222]);
   await restart();
-  assert.deepEqual(await colors(), given, 'and those are saved too');
+  assert.deepEqual(await colors(), joined, 'and those are saved too');
 });
 
 test('if the agent has lost the session, it starts fresh and still answers', { skip }, async () => {
@@ -286,6 +295,24 @@ test('older conversations are named when the app starts', { skip }, async () => 
   await engine.load();
   await engine.catchUp();
   assert.equal((await engine.list()).find((x) => x.id === c.id)!.title, 'Walrus facts');
+});
+
+test('names are short enough to fit, also ones from before, but yours stay as you typed them', { skip }, async () => {
+  const c = await engine.create(tempDir('proj')), mine = await engine.create(tempDir('proj'));
+  await say(c.id, 'help me with trading cards');
+  await titled(c.id, 'Steam game cards Next.js');
+  const typed = 'Everything about the trading cards site';
+  await engine.rename(mine.id, typed);
+  await engine.close();
+  const index = path.join(dir, 'conversations.json');
+  const saved = JSON.parse(readFileSync(index, 'utf8'));
+  saved.find((x: { id: string }) => x.id === c.id).title = 'Greeting and session start';
+  writeFileSync(index, JSON.stringify(saved));
+  engine = make();
+  await engine.load();
+  const names = new Map((await engine.list()).map((x) => [x.id, x.title]));
+  assert.equal(names.get(c.id), 'Greeting and session');
+  assert.equal(names.get(mine.id), typed);
 });
 
 test('menus are filled at launch even if nothing was saved and nothing has been said', { skip }, async () => {

@@ -84,11 +84,14 @@ export function Menu({ label, options, value, onPick, children, className = '', 
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  /** Opened with the mouse, so nothing shows which item the arrow keys are on. The first press shows it, and the next ones move. */
+  const quiet = useRef(false);
 
   useEffect(() => {
     if (!open) return;
     const items = () => [...root.current!.querySelectorAll<HTMLElement>('[role^=menuitem]')];
     (items().find((i) => i.getAttribute('aria-checked') === 'true') ?? items()[0])?.focus();
+    quiet.current = !document.activeElement!.matches(':focus-visible');
     const away = (e: globalThis.MouseEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
     window.addEventListener('mousedown', away);
     return () => window.removeEventListener('mousedown', away);
@@ -99,6 +102,7 @@ export function Menu({ label, options, value, onPick, children, className = '', 
     const items = [...root.current!.querySelectorAll<HTMLElement>('[role^=menuitem]')];
     const at = items.indexOf(document.activeElement as HTMLElement);
     if (e.key === 'Escape') { setOpen(false); trigger.current?.focus(); }
+    else if (quiet.current && e.key.startsWith('Arrow')) quiet.current = false;
     else if (e.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
     else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length]?.focus();
     else if (e.key === 'Tab') { setOpen(false); return; }
@@ -140,11 +144,13 @@ export function RenameField({ title, onDone }: { title: string; onDone: (title: 
 /** A menu at the pointer: right-click, two-finger click, or a ⋯ button. */
 export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: number; y: number }; label: string; options: MenuOption[]; onPick: (value: string) => void; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
+  const quiet = useRef(false);
   const [pos, setPos] = useState(at);
   useLayoutEffect(() => {
     const { offsetWidth: width, offsetHeight: height } = box.current!; // Its full size, though it has only begun to grow.
     setPos({ x: Math.min(at.x, window.innerWidth - width - 8), y: Math.min(at.y, window.innerHeight - height - 8) });
     box.current!.querySelector('button')?.focus();
+    quiet.current = !document.activeElement!.matches(':focus-visible');
   }, [at]);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -158,6 +164,7 @@ export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: 
     const items = [...box.current!.querySelectorAll('button')];
     const i = items.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === 'Escape' || e.key === 'Tab') onClose();
+    else if (quiet.current && e.key.startsWith('Arrow')) quiet.current = false;
     else if (e.key === 'ArrowDown') items[(i + 1) % items.length]!.focus();
     else if (e.key === 'ArrowUp') items[(i - 1 + items.length) % items.length]!.focus();
     else return;

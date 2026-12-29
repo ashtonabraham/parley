@@ -17,6 +17,8 @@ export interface State {
   conversations: Conversation[];
   items: Record<string, Item[]>;
   selected: string | null;
+  /** The one project whose conversations are listed, by its folder. Null for all of them. */
+  project: string | null;
   /** Whether the list of conversations is on show. */
   sidebar: boolean;
   /** Open panels, in the order you opened them, which is how they stack. */
@@ -43,7 +45,7 @@ export interface State {
 function savedSidebar(): boolean { try { return localStorage.getItem('sidebar') !== 'hidden'; } catch { return true; } }
 
 let state: State = {
-  ready: false, health: null, conversations: [], items: {}, selected: null, sidebar: savedSidebar(), panels: [], leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
+  ready: false, health: null, conversations: [], items: {}, selected: null, project: null, sidebar: savedSidebar(), panels: [], leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
   servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null,
 };
 const listeners = new Set<() => void>();
@@ -88,10 +90,12 @@ window.parley.onEvent((e) => {
       const conversations = state.conversations.filter((c) => c.id !== e.id);
       const { [e.id]: _gone, ...items } = state.items;
       setState({ conversations, items });
-      if (state.selected === e.id) void select(conversations[0]?.id ?? null);
+      if (!listed(state).length) setState({ project: null });
+      if (state.selected === e.id) void select(listed(state)[0]?.id ?? null);
       break;
     }
     case 'item': {
+      if (e.item.kind === 'user') setState(arrived(e.conversationId)); // Drawn together with what follows.
       const list = state.items[e.conversationId];
       if (!list) break; // Not opened yet; it will be loaded whole.
       deltas.delete(e.item.id); // A full item replaces whatever was still queued for it.
@@ -141,8 +145,12 @@ export async function start(): Promise<void> {
   setState({ health, ...(info.models.length ? info : {}) });
 }
 
+/** The conversations in the list, latest first. */
+export const listed = ({ conversations, project }: Pick<State, 'conversations' | 'project'>): Conversation[] => (project === null ? conversations : conversations.filter((c) => c.cwd === project));
+
 export async function select(id: string | null): Promise<void> {
-  setState({ selected: id });
+  const hidden = id !== null && !listed(state).some((c) => c.id === id); // You always see the one you're in.
+  setState({ selected: id, ...(hidden ? { project: null } : {}) });
   if (!id) return;
   if (!state.items[id]) {
     const items = await attempt(engine.items(id));
@@ -155,6 +163,7 @@ export async function select(id: string | null): Promise<void> {
 export async function newConversation(folder?: string): Promise<void> {
   const cwd = folder ?? (await attempt(shell.pickFolder()));
   if (!cwd) return;
+  if (state.project !== null && state.project !== cwd) setState({ project: null }); // It has to be in the list to slide in.
   const c = await attempt(engine.create(cwd));
   if (c) await select(c.id);
 }
@@ -180,14 +189,33 @@ export function editDraft(id: string, patch: Partial<Draft>): void {
   setState({ drafts: { ...state.drafts, [id]: { ...draftOf(state, id), ...patch } } });
 }
 
+/**
+ * What's on its way. It stays in the message box until it turns up in the conversation, so that both change
+ * at once. The box would shrink first otherwise, and the conversation drop into the gap and jump back.
+ */
+const sending = new Map<string, Draft>();
+/** It's there now, so take it out of the message box. Anything you've added since stays. */
+function arrived(id: string): Partial<State> {
+  const sent = sending.get(id);
+  if (!sent) return {};
+  sending.delete(id);
+  const { text, uploads, comments } = draftOf(state, id);
+  return { drafts: { ...state.drafts, [id]: {
+    text: text.startsWith(sent.text) ? text.slice(sent.text.length) : text,
+    uploads: uploads.filter((u) => !sent.uploads.includes(u)),
+    comments: comments.filter((c) => !sent.comments.includes(c)),
+  } } };
+}
+
 export async function sendDraft(id: string): Promise<void> {
+  if (sending.has(id)) return;
   const draft = draftOf(state, id);
   const review = draft.comments.map((c) => `- ${c.path}:${c.line}\n  \`${c.code.trim()}\`\n  ${c.text}`).join('\n');
   const text = [draft.text.trim(), review && `Comments on your changes:\n${review}`].filter(Boolean).join('\n\n');
   if (!text && !draft.uploads.length) return;
-  setState({ drafts: { ...state.drafts, [id]: EMPTY } });
-  try { await engine.send(id, text, draft.uploads); } catch (err) {
-    editDraft(id, draft); // Never lose what someone typed.
+  sending.set(id, draft);
+  try { await engine.send(id, text, draft.uploads); setState(arrived(id)); } catch (err) {
+    if (!sending.delete(id)) editDraft(id, draft); // Never lose what someone typed.
     toast(err instanceof Error ? err.message : String(err));
   }
 }

@@ -10,7 +10,7 @@ import type {
 import { FOLDER } from '../shared/types.ts';
 import { Agent, type AgentEvent } from './agent.ts';
 import { unusedColor } from './colors.ts';
-import { describeAlways, describeEdit, describeTool, digest, titleFrom } from './describe.ts';
+import { describeAlways, describeEdit, describeTool, digest, shortName, titleFrom } from './describe.ts';
 import * as git from './git.ts';
 import { findCommand, versionOf } from './locate.ts';
 import { Store } from './store.ts';
@@ -68,16 +68,25 @@ export class ParleyEngine implements Engine {
     this.info = (await this.store.loadAgentInfo()) ?? this.info;
     for (const info of await this.store.load()) {
       // Nothing is running yet, whatever was true when the app last closed.
-      this.threads.set(info.id, { info: { ...info, effort: info.effort ?? 'default', status: 'idle' }, items: null, asks: new Map(), live: new Map() });
+      const title = info.titled ? info.title : shortName(info.title); // Names used to be longer than fits.
+      this.threads.set(info.id, { info: { ...info, title, effort: info.effort ?? 'default', status: 'idle' }, items: null, asks: new Map(), live: new Map() });
     }
-    // Conversations from before colors were saved get one now, oldest first.
-    const plain = (await this.list()).filter((c) => c.color === undefined).sort((a, b) => a.updatedAt - b.updatedAt);
-    for (const info of plain) info.color = this.freshColor();
-    if (plain.length) this.store.saveIndex(() => this.index());
+    // Conversations used to have a color each. Now a project has one, and it keeps its latest conversation's.
+    const latest = this.latest();
+    let changed = false;
+    for (const info of latest) {
+      const { color } = latest.find((c) => c.cwd === info.cwd && c.color !== undefined) ?? info;
+      if (info.color !== color) { info.color = color; changed = true; }
+    }
+    // Ones from before colors were saved get one now, oldest first.
+    for (const info of latest.toReversed()) if (info.color === undefined) { info.color = this.colorFor(info.cwd); changed = true; }
+    if (changed) this.store.saveIndex(() => this.index());
   }
-  private freshColor(): number {
-    const latest = [...this.threads.values()].map((t) => t.info).sort((a, b) => b.updatedAt - a.updatedAt);
-    return unusedColor(latest.map((c) => c.color).filter((c) => c !== undefined));
+  private latest(): Conversation[] { return this.index().sort((a, b) => b.updatedAt - a.updatedAt); }
+  /** The project's color, or one that no other project has if it's new. */
+  private colorFor(cwd: string): number {
+    const latest = this.latest().filter((c) => c.color !== undefined);
+    return latest.find((c) => c.cwd === cwd)?.color ?? unusedColor([...new Set(latest.map((c) => c.color))]);
   }
 
   onEvent(fn: (e: EngineEvent) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -125,7 +134,7 @@ export class ParleyEngine implements Engine {
     const now = Date.now();
     const info: Conversation = {
       id: randomUUID(), title: UNNAMED, titled: false, cwd: full, trust: 'ask', model: 'default', effort: 'default',
-      createdAt: now, updatedAt: now, preview: '', unread: false, status: 'idle', color: this.freshColor(),
+      createdAt: now, updatedAt: now, preview: '', unread: false, status: 'idle', color: this.colorFor(full),
     };
     const t: Thread = { info, items: [], asks: new Map(), live: new Map() };
     this.threads.set(info.id, t);
@@ -246,7 +255,7 @@ export class ParleyEngine implements Engine {
     const title = t.info.titled ? null : await by?.nameFor(digest(items));
     if (t.info.titled || !this.threads.has(t.info.id)) return; // You may have named it meanwhile.
     if (title) {
-      t.info.title = title.slice(0, 80);
+      t.info.title = shortName(title).slice(0, 80);
       if (answered) t.info.namedAt = sent;
     } else if (answered && t.info.title === UNNAMED) {
       // Too little to summarise, like a lone "hi". Use that until there's more.

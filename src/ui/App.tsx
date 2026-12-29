@@ -5,14 +5,14 @@ import { Inspector, NAMES } from './Inspector.tsx';
 import { NewButton, Sidebar } from './Sidebar.tsx';
 import { present } from './slide.ts';
 import { setTheme } from './theme.ts';
-import { attempt, engine, getState, newConversation, PANELS, select, shell, start, toggleAll, togglePanel, toggleSidebar, useStore, type Panel } from './store.ts';
+import { attempt, engine, getState, listed, newConversation, PANELS, select, shell, start, toggleAll, togglePanel, toggleSidebar, useStore, type Panel } from './store.ts';
 import { Thread } from './Thread.tsx';
 
 function run(command: string): boolean {
-  const { selected, conversations, sidebar } = getState();
+  const { selected, sidebar } = getState();
   // These two live in the sidebar, so bring it back first.
   if (!sidebar && (command === 'new' || command === 'find')) { toggleSidebar(); requestAnimationFrame(() => run(command)); return true; }
-  const step = (by: number) => { const i = conversations.findIndex((c) => c.id === selected); const next = conversations[i + by]; if (next) void select(next.id); };
+  const step = (by: number) => { const conversations = listed(getState()); const i = conversations.findIndex((c) => c.id === selected); const next = conversations[i + by]; if (next) void select(next.id); };
   if (command.startsWith('open:')) void select(command.slice(5));
   else if (command === 'new') document.querySelector<HTMLButtonElement>('.sidebar-top .icon-btn')?.click();
   else if (command === 'find') document.querySelector<HTMLButtonElement>('.search button')?.click();

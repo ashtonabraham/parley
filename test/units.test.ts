@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { readLines } from '../src/core/agent.ts';
 import { unusedColor } from '../src/core/colors.ts';
-import { describeAlways, describeTool, shortPath, titleFrom } from '../src/core/describe.ts';
+import { describeAlways, describeTool, shortName, shortPath, titleFrom } from '../src/core/describe.ts';
 import { Store } from '../src/core/store.ts';
 import { findServer, findShells, Terminals, type SpawnPty } from '../src/core/terminal.ts';
 import type { Conversation, EngineEvent } from '../src/shared/types.ts';
@@ -100,10 +100,14 @@ test('describes tools in plain words', () => {
   assert.equal(describeAlways([{ type: 'somethingNew' }]), undefined);
 });
 
-test('titles are the first line, cut at a word', () => {
+test('names are cut to whole words that fit, with none left hanging', () => {
+  assert.equal(shortName('Deal Sniper local server'), 'Deal Sniper local server');
+  assert.equal(shortName('Steam game cards Next.js project'), 'Steam game cards Next.js');
+  assert.equal(shortName('Saving recipes on the phone screen'), 'Saving recipes');
+  assert.equal(shortName('Login, signup, and password reset'), 'Login, signup');
+  assert.equal(shortName('  AbstractSingletonProxyFactoryBean errors '), 'AbstractSingletonProxyFactoryBean');
   assert.equal(titleFrom('\n  Fix the login bug\nmore'), 'Fix the login bug');
-  const t = titleFrom('Please go through every single component and rename the props to match');
-  assert.ok(t.length <= 49 && t.endsWith('…'));
+  assert.equal(titleFrom('Please go through every single component and rename the props to match'), 'Please go through every');
 });
 
 test('a damaged file is set aside, not overwritten', async () => {
@@ -124,19 +128,19 @@ test('attachment names cannot escape their folder', async () => {
   assert.throws(() => store.saveItems('../x', () => []));
 });
 
-test('a new conversation never gets a color that is in use, nor one close to the last', () => {
+test('a new project never gets a color that is in use, nor one close to the last', () => {
   const gap = (a: number, b: number) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
   const used: number[] = []; // Latest first.
   for (let i = 0; i < 100; i++) {
     const next = unusedColor(used);
-    assert.ok(!used.includes(next), `conversation ${i + 1} repeats a color`);
+    assert.ok(!used.includes(next), `project ${i + 1} repeats a color`);
     if (i && i < 48) assert.ok(gap(next, used[0]!) >= 1 / 8, `conversation ${i + 1} is too close to the one before`);
     used.unshift(next);
   }
   assert.equal(new Set(used.slice(-12).map((c) => Math.round(c * 12))).size, 12); // All the main colors first.
   assert.equal(new Set(used.map((c) => globeColor(c).light)).size, 100);
   const freed = used.pop()!;
-  assert.equal(unusedColor(used), freed); // A deleted conversation's main color can be used again.
+  assert.equal(unusedColor(used), freed); // A deleted project's main color can be used again.
 });
 
 test('a globe turns without a seam', () => {

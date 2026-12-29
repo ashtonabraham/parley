@@ -27,7 +27,7 @@ export interface Conversation {
   preview: string;
   unread: boolean;
   status: Status;
-  /** Its globe's place on the ring of colors, from 0 to 1. */
+  /** Its globe's place on the ring of colors, from 0 to 1. The same for every conversation in a project. */
   color: number;
   /** Folders you added. The agent may use them just as it does the project. */
   folders?: string[];

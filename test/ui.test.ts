@@ -20,6 +20,7 @@ let browser: Browser;
 let page: Page;
 let project: string;
 let shared: string;
+let elsewhere: string | undefined; // Another project, to choose next.
 const problems: string[] = [];
 
 before(async () => {
@@ -27,7 +28,7 @@ before(async () => {
   project = makeProject(tempDir('ui'));
   shared = tempDir('shared');
   mock = await startMock(agent(project), { delay: 3, title });
-  app = await serve({ dir: tempDir('data'), env: mockEnv(mock.url), command: claudePath!, pick: (purpose) => (purpose === 'add' ? shared : project) });
+  app = await serve({ dir: tempDir('data'), env: mockEnv(mock.url), command: claudePath!, pick: (purpose) => (purpose === 'add' ? shared : elsewhere ?? project) });
   browser = await chromium!.launch({ executablePath: process.env.CHROME || undefined });
   page = await browser.newPage({ viewport: { width: 1320, height: 840 }, deviceScaleFactor: shots ? 2 : 1 });
   page.on('pageerror', (e) => problems.push(e.message));
@@ -60,7 +61,7 @@ test('starting: pick a folder', { skip }, async () => {
   await page.getByRole('heading', { name: /like you’d message a friend/ }).waitFor();
   await shot('1-welcome');
   await page.getByRole('button', { name: 'Choose a folder' }).click();
-  await page.getByText('What should we work on?').waitFor();
+  await page.getByText('What should we build?').waitFor();
 });
 
 test('a whole fix: read, approve an edit, approve a command, get the answer', { skip }, async () => {
@@ -313,7 +314,7 @@ test('three dots while Claude thinks, in a bubble that then grows into the reply
       const bubble = [...document.querySelectorAll('.theirs')].slice(old).at(-1)?.querySelector('.bubble');
       if (bubble) {
         if (!seen.includes(bubble)) seen.push(bubble);
-        const { width, height } = bubble.getBoundingClientRect(), words = bubble.querySelector('.md')?.textContent ?? '';
+        const [width, height] = [getComputedStyle(bubble).width, getComputedStyle(bubble).height].map(parseFloat) as [number, number], words = bubble.querySelector('.md')?.textContent ?? '';
         rows.push({ at: performance.now(), bubble: seen.indexOf(bubble), dots: !words && !!bubble.querySelector('.dots'), words, width, height });
       }
       if (!('enough' in window)) requestAnimationFrame(note);
@@ -334,11 +335,52 @@ test('three dots while Claude thinks, in a bubble that then grows into the reply
   assert.ok(reply.every((r) => r.bubble === 0), 'the dots and the reply are the same bubble');
   assert.equal(dots[0]!.height, end.height, 'the dots’ bubble is as tall as one line of words');
   assert.ok(end.width > dots[0]!.width * 3);
-  assert.ok(reply[0]!.width < dots[0]!.width + (end.width - dots[0]!.width) * 0.3, `it starts from the size of the dots: ${reply.map((r) => Math.round(r.width)).join(' ')}`);
+  assert.ok(reply[0]!.width < dots.at(-1)!.width + (end.width - dots.at(-1)!.width) * 0.3, `it starts from the size of the dots: ${reply.map((r) => Math.round(r.width)).join(' ')}`);
   assert.ok(reply.every((r, i) => !i || r.width >= reply[i - 1]!.width - 0.5), 'and only ever grows');
   // It's "working" for a moment longer than it's talking. That's no reason for another bubble.
   const talked = (reply.findLast((r, i) => i && r.words !== reply[i - 1]!.words) ?? reply[0]!).at;
   assert.ok(!rows.some((r) => r.bubble > 0 && r.at < talked + 500), 'no dots flash up after the last words');
+});
+
+test('a new message opens up from a circle while the conversation glides to it; old ones are just there', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 1320, height: 520 });
+  const left = () => page.locator('.thread').evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop);
+  await page.waitForFunction(() => { const e = document.querySelector('.thread')!; return e.scrollHeight > e.clientHeight * 1.5 && e.scrollHeight - e.clientHeight - e.scrollTop < 1; });
+  await page.evaluate(() => {
+    type Row = { top: number; left: number; seen: boolean; width: number; height: number; words: number };
+    const rows: Row[] = [], thread = document.querySelector('.thread')!, old = document.querySelectorAll('.mine').length;
+    const note = () => {
+      const bubble = [...document.querySelectorAll('.mine')].slice(old).at(-1)?.querySelector('.bubble');
+      if (bubble) { const { width, height, opacity } = getComputedStyle(bubble); rows.push({ top: thread.scrollTop, left: thread.scrollHeight - thread.clientHeight - thread.scrollTop, seen: Number(opacity) > 0, width: parseFloat(width), height: parseFloat(height), words: parseFloat(getComputedStyle(bubble.firstElementChild!).width) }); }
+      if (!('enough' in window)) requestAnimationFrame(note);
+    };
+    Reflect.deleteProperty(window, 'enough');
+    Object.assign(window, { sent: rows });
+    note();
+  });
+  const answer = mock.hold();
+  await say('Here is a message that needs a few lines. '.repeat(9));
+  await page.waitForFunction(() => document.querySelector('.dots') && !document.querySelector('[data-growing]'));
+  await page.waitForFunction(() => { const e = document.querySelector('.thread')!; return e.scrollHeight - e.clientHeight - e.scrollTop < 1; });
+  const rows = await page.evaluate(() => { Object.assign(window, { enough: true }); return (window as unknown as { sent: { top: number; left: number; seen: boolean; width: number; height: number; words: number }[] }).sent; });
+  const start = rows[0]!, end = rows.at(-1)!, seen = rows.filter((r) => r.seen);
+  const went = end.top - start.top, steps = rows.slice(1).map((r, i) => r.top - rows[i]!.top);
+  assert.ok(went > 60 && Math.max(...steps) < went * 0.4, `it glides: ${steps.map(Math.round).join(' ')}`);
+  assert.ok(Math.min(...steps) > -1, 'and never goes back');
+  assert.ok(Math.abs(seen[0]!.width - 36) < 1 && Math.abs(seen[0]!.height - 36) < 1, `it starts as a circle: ${JSON.stringify(seen[0])}`);
+  assert.ok(end.width > 300 && end.height > 50);
+  assert.ok(seen.every((r, i) => !i || (r.width >= seen[i - 1]!.width - 0.5 && r.height >= seen[i - 1]!.height - 0.5)), 'and only ever grows');
+  assert.ok(rows.every((r) => Math.abs(r.words - end.words) < 0.5), 'the words are laid out once');
+  answer();
+  await page.waitForFunction(() => !document.querySelector('.dots, [data-growing]'));
+  await idle();
+
+  await page.reload();
+  await page.locator('.mine').last().waitFor();
+  assert.equal(await page.locator('[data-growing]').count(), 0);
+  assert.ok(await left() < 1, 'a conversation opens at its end');
+  await page.setViewportSize({ width: 1320, height: 840 });
 });
 
 test('reading back is not interrupted by new text; the globe turns until you stop it', { skip }, async () => {
@@ -452,20 +494,43 @@ test('images can be pasted and seen before sending', { skip }, async () => {
   });
   await page.locator('.tray img').waitFor();
   const asked = mock.requests.length;
+  // It leaves the message box and arrives in the conversation at once. Otherwise the conversation drops into the gap and jumps back.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => {
+    const seen = { gap: false, opening: '' }, sent = document.querySelectorAll('.mine').length;
+    Object.assign(window, { leaving: seen });
+    const watch = new MutationObserver(() => {
+      const here = document.querySelectorAll('.mine').length > sent;
+      if (!document.querySelector('.tray') && !here) seen.gap = true;
+      if (here) watch.disconnect();
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    const look = () => {
+      const first = document.querySelector('.mine img.shot')?.getAnimations().map((a) => (a.effect as KeyframeEffect).getKeyframes()[0]!.clipPath).find(Boolean);
+      if (first) seen.opening = String(first); else requestAnimationFrame(look);
+    };
+    look();
+  });
   await say('What do you see?');
   await page.locator('.mine img.shot').waitFor();
+  await page.waitForFunction(() => (window as unknown as { leaving: { opening: string } }).leaving.opening);
+  const { gap, opening } = await page.evaluate(() => (window as unknown as { leaving: { gap: boolean; opening: string } }).leaving);
+  assert.equal(gap, false);
+  assert.match(opening, /round 18px/, 'the picture opens up from a circle');
+  assert.equal(await page.getByRole('textbox', { name: 'Message' }).inputValue(), '');
   for (let i = 0; i < 200 && mock.requests.length === asked; i++) await page.waitForTimeout(50); // The same reply is already there from before, so it can't be what to wait for.
   await thread().getByText('Happy to help').last().waitFor();
   assert.match(JSON.stringify(mock.requests.at(-1)!.messages), /"type":"image"/);
   await idle();
   await page.waitForTimeout(200);
-  assert.ok(await page.locator('.thread').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight) < 5, 'still following after the image loaded');
+  // Still following after the image loaded.
+  await page.waitForFunction(() => { const el = document.querySelector('.thread')!; return el.scrollHeight - el.scrollTop - el.clientHeight < 5; });
 });
 
 test('conversations can be found, renamed and deleted; history survives a reload', { skip }, async () => {
   await page.getByRole('button', { name: 'New conversation' }).click();
   await page.getByRole('menuitem', { name: /recipe-box/ }).click();
-  await page.getByText('What should we work on?').waitFor();
+  await page.getByText('What should we build?').waitFor();
   await say('Hello again');
   await thread().getByText('What would you like to change?').waitFor();
   await idle();
@@ -664,6 +729,83 @@ test('a color theme changes the app, stays readable, and is remembered', { skip 
   await pick('Blue');
 });
 
+test('a new conversation slides in from the top and pushes the others down, and names are never cut off', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.locator('.sidebar-top [aria-haspopup=menu]').click();
+  const seen = await page.getByRole('menuitem', { name: /recipe-box/ }).evaluate((item) => {
+    const list = document.querySelector('.sidebar ul')!;
+    const tops = () => [...list.children].map((e) => Math.round(e.getBoundingClientRect().top));
+    const before = tops();
+    return new Promise<{ before: number[]; start: number[]; end: number[]; high: number; edge: number }>((done) => {
+      // Looked at the moment it's added, and held still, so a slow machine can't miss it.
+      new MutationObserver((_, watch) => {
+        if (list.children.length === before.length) return;
+        watch.disconnect();
+        const slides = [...list.children].flatMap((e) => e.getAnimations());
+        for (const a of slides) { a.pause(); a.currentTime = 0; }
+        const start = tops();
+        for (const a of slides) a.currentTime = 379.99;
+        const end = tops();
+        for (const a of slides) a.play();
+        done({ before, start, end, high: Math.round(list.firstElementChild!.getBoundingClientRect().height), edge: Math.round(list.getBoundingClientRect().top) });
+      }).observe(list, { childList: true });
+      (item as HTMLElement).click();
+    });
+  });
+  assert.deepEqual(seen.start.slice(1), seen.before, 'the others start from where they were');
+  assert.equal(seen.start[0], seen.edge - seen.high, 'and the new one from just above the list');
+  assert.deepEqual(seen.end, seen.start.map((y) => y + seen.high));
+  await page.locator('.row.selected', { hasText: 'New conversation' }).waitFor();
+  await page.waitForFunction(() => [...document.querySelectorAll('.row')].every((e) => !e.getAnimations().length));
+
+  // As long as names get, unless you type a longer one.
+  const row = page.locator('.row').first();
+  await row.locator('b').dblclick();
+  await page.getByRole('textbox', { name: 'Name' }).fill('Steam game cards Next.js');
+  await page.keyboard.press('Enter');
+  const name = row.locator('b', { hasText: 'Steam' });
+  const lines = () => name.evaluate((e) => { const words = document.createRange(); words.selectNodeContents(e); return { cut: e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth, lines: Math.round(e.clientHeight / parseFloat(getComputedStyle(e).lineHeight)) }; });
+  assert.deepEqual(await lines(), { cut: false, lines: 1 });
+  await page.setViewportSize({ width: 800, height: 840 });
+  assert.equal((await lines()).cut, false);
+  await page.setViewportSize({ width: 1320, height: 840 });
+});
+
+test('the message box: its colored border opens from the middle, and the send button fades to color', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const border = await page.locator('.field').evaluate((field) => {
+    const input = field.querySelector('textarea')!;
+    const shape = () => getComputedStyle(field, '::after').clipPath;
+    const opening = () => { shape(); return field.getAnimations({ subtree: true }).find((a) => (a as CSSTransition).transitionProperty === 'clip-path'); };
+    input.blur();
+    opening()?.finish();
+    const closed = shape();
+    input.focus();
+    const going = opening()!;
+    going.pause();
+    going.currentTime = 100;
+    const partly = shape();
+    going.finish();
+    return { closed, partly, open: shape() };
+  });
+  assert.equal(border.closed, 'inset(0px 50%)');
+  const side = Number(/^inset\(0px ([\d.]+)%\)$/.exec(border.partly)?.[1]);
+  assert.ok(side > 5 && side < 48, `partway there, the same on both sides: ${border.partly}`);
+  assert.match(border.open, /^inset\(0(px|%)?( 0%)?\)$/);
+
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  await send.evaluate((e) => { const faded: string[] = []; Object.assign(window, { faded }); e.addEventListener('transitionrun', (t) => faded.push(t.propertyName)); });
+  const color = () => send.evaluate(async (e) => { await Promise.all(e.getAnimations().map((a) => a.finished)); return getComputedStyle(e).backgroundColor; });
+  const grey = await color();
+  await page.getByRole('textbox', { name: 'Message' }).fill('H');
+  await page.waitForFunction(() => (window as unknown as { faded: string[] }).faded.includes('background-color'));
+  const ready = await color();
+  assert.notEqual(ready, grey);
+  await page.getByRole('textbox', { name: 'Message' }).fill('');
+  await page.waitForFunction(() => (window as unknown as { faded: string[] }).faded.filter((p) => p === 'background-color').length > 1);
+  assert.equal(await color(), grey);
+});
+
 test('the colored box glides to the conversation you choose, quicker the further it goes, and its globe spins once', { skip }, async () => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   while (await page.locator('.row').count() < 5) {
@@ -692,7 +834,8 @@ test('the colored box glides to the conversation you choose, quicker the further
     });
   };
   const colors = await page.locator('.globe').evaluateAll((all) => all.map((e) => (e as SVGElement).style.getPropertyValue('--light')));
-  assert.equal(new Set(colors).size, colors.length, 'no two globes share a color');
+  assert.equal(new Set(colors).size, 1, 'they are all in one project, so they share its color');
+  assert.equal(await page.getByRole('button', { name: 'Filter by project' }).count(), 0, 'and there is nothing to filter');
   await glide(0);
   const near = await glide(1);
   assert.equal(near.from, await top(0) - await top(1));
@@ -856,6 +999,88 @@ test('everything clickable shows the pointing hand', { skip }, async () => {
       .filter((el) => getComputedStyle(el).cursor !== 'pointer').map((el) => el.outerHTML.slice(0, 120)));
     assert.deepEqual(wrong, []);
   }
+});
+
+test('the latest project is at the top of the list, and nothing is highlighted until you use the keyboard', { skip }, async () => {
+  const button = page.locator('.sidebar-top [aria-haspopup=menu]'), items = page.getByRole('menuitem');
+  const lit = () => items.evaluateAll((all) => all.map((e) => getComputedStyle(e).backgroundColor !== 'rgba(0, 0, 0, 0)'));
+  elsewhere = path.join(tempDir('other'), 'deal-sniper');
+  mkdirSync(elsewhere);
+  await button.click();
+  await page.getByRole('menuitem', { name: 'Choose another folder…' }).click();
+  await page.locator('.row.selected', { hasText: 'deal-sniper' }).waitFor();
+  await button.click();
+  assert.deepEqual((await items.locator('b').allInnerTexts()), ['deal-sniper', 'recipe-box', 'Choose another folder…']);
+  await page.mouse.move(700, 500);
+  assert.deepEqual(await lit(), [false, false, false]);
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual(await lit(), [true, false, false], 'the first press shows where you are');
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual(await lit(), [false, true, false]);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await lit(), [true, false, false], 'opened with the keyboard, it shows straight away');
+  await page.keyboard.press('Escape');
+
+  // Working in the other one again puts that at the top.
+  await page.locator('.row', { hasText: 'recipe-box' }).first().locator('.row-main').click();
+  await page.locator('#composer').fill('Hello again');
+  await page.keyboard.press('Enter');
+  await page.locator('.row').first().filter({ hasText: 'recipe-box' }).waitFor();
+  await button.click();
+  assert.deepEqual((await items.locator('b').allInnerTexts()).slice(0, 2), ['recipe-box', 'deal-sniper']);
+  await page.keyboard.press('Escape');
+  await idle();
+
+  // The date follows the project, with a dot between them, and the button that appears doesn't cover it.
+  const row = page.locator('.row', { hasText: 'deal-sniper' });
+  await row.hover();
+  const at = await row.evaluate((e) => { const box = (s: string) => e.querySelector(s)!.getBoundingClientRect(); return { dot: getComputedStyle(e.querySelector('time')!, '::before').content, project: box('.row-project span'), date: box('time'), more: box('.row-more') }; });
+  assert.equal(at.dot, '"·"');
+  assert.ok(Math.abs(at.date.left - at.project.right) < 1 && Math.abs(at.date.top - at.project.top) < 1);
+  assert.ok(at.date.right <= at.more.left);
+});
+
+test('each project has its own globe color, and the list can show just one project', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const rows = () => page.locator('.row').evaluateAll((all) => all.map((e) => ({ project: e.querySelector('.row-project span')!.textContent!, color: e.querySelector<SVGElement>('.globe')!.style.getPropertyValue('--light') })));
+  const filter = page.getByRole('button', { name: 'Filter by project' });
+  const show = async (name: string) => { await filter.click(); await page.getByRole('menuitemradio', { name }).click(); await page.waitForFunction(() => document.querySelectorAll('.row').length && [...document.querySelectorAll('.row')].every((e) => !e.getAnimations().length)); };
+  const all = await rows(), colors = new Map(all.map((r) => [r.project, r.color]));
+  assert.deepEqual([...colors.keys()].sort(), ['deal-sniper', 'recipe-box']);
+  assert.ok(all.every((r) => r.color === colors.get(r.project)) && colors.get('deal-sniper') !== colors.get('recipe-box'));
+
+  // A reply that comes in out of sight still shows, on the filter and in its menu.
+  await page.locator('.row', { hasText: 'deal-sniper' }).locator('.row-main').click();
+  const answer = mock.hold();
+  await page.locator('#composer').fill('Hello again');
+  await page.keyboard.press('Enter');
+  await page.locator('.row.selected', { hasText: 'Working' }).waitFor();
+  await show('recipe-box');
+  assert.ok((await rows()).every((r) => r.project === 'recipe-box') && (await rows()).length === all.length - 1);
+  assert.equal(await page.locator('.mine').last().innerText(), 'Hello again', 'the conversation you were in stays open');
+  await page.locator('.row').first().locator('.row-main').click();
+  answer();
+  await filter.getByRole('img', { name: 'Something new in another project' }).waitFor();
+  await filter.click();
+  assert.match(await page.getByRole('menuitemradio', { name: 'deal-sniper' }).innerText(), /Something new/);
+  await page.keyboard.press('Escape');
+
+  // Stepping through conversations and searching stay inside the project.
+  await page.keyboard.press('Control+Shift+BracketLeft');
+  assert.equal((await rows()).length, all.length - 1);
+  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('searchbox').fill('deal-sniper');
+  await page.getByText('Nothing matches “deal-sniper” in recipe-box.').waitFor();
+  await page.keyboard.press('Escape');
+
+  // A new conversation somewhere else is always shown.
+  await page.locator('.sidebar-top [aria-haspopup=menu]').click();
+  await page.getByRole('menuitem', { name: /deal-sniper/ }).click();
+  await page.locator('.row.selected', { hasText: 'deal-sniper' }).waitFor();
+  assert.equal((await rows()).length, all.length + 1);
+  assert.equal(await filter.innerText(), 'All projects');
+  assert.equal((await rows())[0]!.color, colors.get('deal-sniper'));
 });
 
 test('nothing went wrong in the console along the way', { skip }, () => { assert.deepEqual(problems, []); });

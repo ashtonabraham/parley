@@ -1,10 +1,10 @@
 /**
- * A color for a new conversation, as a place from 0 to 1 on a ring of colors.
+ * A color for a new project, as a place from 0 to 1 on a ring of colors.
  *
- * It's always one that no other conversation has. The twelve main colors go
+ * It's always one that no other project has. The twelve main colors go
  * first, then the ones halfway between them, then halfway again. Of those still
- * free it takes the one least like your latest conversations, which are the ones
- * it will sit next to. `used` lists the colors in use, latest conversation first.
+ * free it takes the one least like your latest projects, which are the ones it will
+ * sit next to. `used` lists the colors in use, latest project first.
  */
 export function unusedColor(used: number[]): number {
   if (!used.length) return 7 / 12; // Blue.

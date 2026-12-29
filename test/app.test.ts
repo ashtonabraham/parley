@@ -43,7 +43,7 @@ after(() => {
 
 test('the app opens a project and gets a reply', { skip }, async () => {
   await page.getByRole('button', { name: 'Choose a folder' }).click();
-  await page.getByText('What should we work on?').waitFor();
+  await page.getByText('What should we build?').waitFor();
   await page.getByRole('textbox', { name: 'Message' }).fill('Hello again');
   await page.keyboard.press('Enter');
   await page.getByRole('log').getByText('What would you like to change?').waitFor();

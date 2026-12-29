@@ -167,6 +167,19 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .sun-moon.sun .disc { transform: rotate(90deg); }
 .sun-moon.moon .ray { opacity: 0; transform: scale(0.4); transition: transform 0.1s, opacity 0.08s; }
 .sun-moon.sun .ray { --wait: calc(0.08s + var(--i) * 0.012s); transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1) var(--wait), opacity 0.06s var(--wait); }
+/* Which project's conversations are listed. */
+.filter { flex: none; padding: 0 8px 8px; }
+.filter-button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px; border-radius: 9px; font-size: 12.5px; font-weight: 500; color: var(--ink); background: var(--hover); }
+.filter-button:hover, .filter-button[aria-expanded='true'] { background: color-mix(in srgb, var(--ink) 11%, transparent); }
+.filter-button > span { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filter-button .dot { margin: 0; }
+.filter .menu { width: 100%; max-width: none; }
+.project-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--light); }
+@media (prefers-color-scheme: dark) { .project-dot { background: var(--dark); } }
+.project-dots { display: flex; flex: none; }
+.menu .project-dots { width: 22px; justify-content: center; }
+.project-dots .project-dot + .project-dot { margin-left: -4px; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--ink) 9%, var(--side)); }
+.menu .project-dots .project-dot { box-shadow: 0 0 0 1.5px var(--float); }
 .sidebar > .empty { position: absolute; top: 60px; width: var(--sidebar); }
 .row { position: relative; border-radius: 11px; }
 .row:hover { background: var(--hover); }
@@ -187,31 +200,35 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .face { position: relative; display: grid; flex: none; }
 .face .badge { position: absolute; right: -4px; bottom: -3px; transform: scale(0); transition: transform 0.15s; }
 .face .badge.on { z-index: 1; transform: none; transition: transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1); }
-.row-text { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.row-text { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
 .row-top { display: flex; gap: 8px; align-items: baseline; }
-.row-top b, .row-top input { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Names are short enough for one line. In a narrow sidebar, or if you typed a longer one, it goes on to a second. */
+.row-top b, .row-top input { flex: 1; min-width: 0; font-weight: 600; }
+.row-top b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; }
 .rename { background: var(--page); color: var(--ink); border-radius: 4px; padding: 0 4px; margin: 0 -4px; }
 .who .rename { width: 260px; max-width: 100%; font-size: 14px; font-weight: 600; line-height: 1.3; box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 55%, transparent); }
-.row-top time { font-size: 12px; color: var(--ink-2); }
 .row-project, .row-preview { font-size: 12.5px; line-height: 1.36; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-project { color: var(--ink); opacity: 0.78; }
+.row-project { display: flex; }
+.row-project span { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); opacity: 0.78; }
+.row-project time { flex: none; }
+.row-project time::before { content: '·'; margin: 0 6px; }
 .row-preview em { font-style: normal; font-weight: 600; color: var(--amber); }
 .row.selected, .row.selected:hover { background: none; color: #fff; }
 /* Behind the words of every row, so it can pass under the ones in between. */
 .highlight { position: absolute; inset: 0; z-index: -1; border-radius: 11px; background: var(--accent); }
-.gliding .row, .gliding .row :is(time, .row-project, .row-preview, em, .globe) { transition: color 0.16s, stroke 0.16s, opacity 0.16s; }
+.gliding .row, .gliding .row :is(time, .row-project span, .row-preview, em, .globe) { transition: color 0.16s, stroke 0.16s, opacity 0.16s; }
 .gliding .row .badge { transition: color 0.16s, background-color 0.16s; }
-.row.selected :is(time, .row-project, .row-preview, .row-preview em) { color: #fff; opacity: 0.88; }
+.row.selected :is(time, .row-project span, .row-preview, .row-preview em) { color: #fff; opacity: 0.88; }
 .row.selected .dot.needs { background: #fff; }
 .row.selected .globe { stroke: #fff; }
 .row.selected .badge { background: #fff; color: var(--accent); }
 /* The dots take the time's place while you point at a conversation, so the list stays calm. */
-.row-more { position: absolute; right: 7px; top: 7px; display: grid; place-items: center; width: 26px; height: 21px; border-radius: 6px; opacity: 0; color: var(--ink-2); }
+.row-more { position: absolute; right: 7px; bottom: 26px; display: grid; place-items: center; width: 26px; height: 21px; border-radius: 6px; opacity: 0; color: var(--ink-2); }
 .row.selected .row-more { color: #fff; opacity: 0; }
 .row-more:hover { background: var(--hover); color: var(--ink); }
 .row.selected .row-more:hover { background: rgb(255 255 255 / 0.2); }
 .row:is(:hover, .menu-open) .row-more, .row .row-more:focus-visible { opacity: 1; }
-.row:is(:hover, .menu-open, :has(.row-more:focus-visible)) time { visibility: hidden; }
+.row:is(:hover, .menu-open, :has(.row-more:focus-visible)) .row-project { padding-right: 24px; }
 /* Asking before a delete. It fills the conversation's box, whose globe and words fade out beneath it. */
 .row.asking:not(.selected) { background: var(--hover); }
 .row-main { transition: opacity 0.16s; }
@@ -240,7 +257,9 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .menu.up.end { transform-origin: calc(100% - 15px) calc(100% + 20px); }
 .menu.context { position: fixed; min-width: 150px; }
 .menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border-radius: 7px; }
-.menu button:hover, .menu button:focus { background: var(--hover); outline: none; }
+/* The first item is ready for the arrow keys, but it only shows once you use them. */
+.menu button:focus { outline: none; }
+.menu button:hover, .menu button:focus-visible { background: var(--hover); }
 .menu button.danger { color: var(--red); }
 .menu span:not(.menu-icon) { flex: 1; min-width: 0; display: grid; }
 .menu b { font-weight: 500; }
@@ -272,16 +291,18 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .theirs { align-self: flex-start; align-items: flex-start; }
 .mine + :not(.mine), :not(.mine) + .mine { margin-top: 9px; }
 .bubble { position: relative; isolation: isolate; max-width: 100%; padding: 8px 13px; border-radius: 18px; overflow-wrap: anywhere; user-select: text; cursor: text; }
-.mine .bubble { background: var(--accent); color: #fff; white-space: pre-wrap; }
-.theirs .bubble { background: var(--theirs); }
-.bubble.file { display: flex; align-items: center; gap: 7px; font-weight: 500; }
+.mine .bubble { background: var(--accent); color: #fff; white-space: pre-wrap; transform-origin: 100% 100%; }
+.theirs .bubble { background: var(--theirs); transform-origin: 0 100%; }
+.file .inside { display: flex; align-items: center; gap: 7px; font-weight: 500; }
 .bubble.tail::after { content: ''; position: absolute; z-index: -1; bottom: 0; width: 17px; height: 17px; background: inherit; -webkit-mask: no-repeat center / 100% url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 17 17'%3E%3Cpath d='M0 0h11c0 9 1.500 13.500 6 16.600C11.500 17.600 5 16 0 11Z'/%3E%3C/svg%3E"); }
 .mine .tail::after { right: -6px; }
 .theirs .tail::after { left: -6px; transform: scaleX(-1); }
-.shot { max-width: 300px; max-height: 260px; border-radius: 16px; display: block; box-shadow: 0 0 0 0.5px var(--line); }
-/* While it grows to fit new words, those still outside it are out of sight. The tail isn't. */
-.bubble[data-growing] { clip-path: inset(0 0 0 -6px round 0 18px 18px 0); }
-.bubble[data-growing] > .md { mask-composite: intersect; }
+.shot { transform-origin: calc(100% - 18px) 18px; max-width: 300px; max-height: 260px; border-radius: 16px; display: block; box-shadow: 0 0 0 0.5px var(--line); }
+/* While it grows, words still outside it are out of sight. The tail isn't. */
+.bubble[data-growing] { display: flex; align-items: flex-start; }
+.mine .bubble[data-growing] { justify-content: flex-end; clip-path: inset(0 -6px 0 0 round 18px 0 0 18px); }
+.theirs .bubble[data-growing] { clip-path: inset(0 0 0 -6px round 0 18px 18px 0); }
+.bubble[data-growing] .inside { flex: none; mask-composite: intersect; }
 /* As tall as a line of words, so the bubble around it is too. */
 .dots { display: flex; gap: 4px; align-items: center; height: 1lh; color: var(--ink-2); }
 .md + .dots { position: absolute; top: 8px; left: 13px; }
@@ -378,10 +399,12 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 .composer-row { display: flex; align-items: flex-end; gap: 9px; }
 .round { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%; background: var(--hover); color: var(--ink-2); }
 .round:hover, .round[aria-expanded='true'] { color: var(--ink); background: var(--theirs); }
-.field { flex: 1; min-width: 0; display: flex; align-items: flex-end; border: 1px solid color-mix(in srgb, var(--ink) 20%, transparent); border-radius: 19px; }
-.field:focus-within { border-color: var(--accent); }
+.field { position: relative; flex: 1; min-width: 0; display: flex; align-items: flex-end; border: 1px solid color-mix(in srgb, var(--ink) 20%, transparent); border-radius: 19px; }
+/* The colored border opens out from the middle, and closes back to it. Going from one conversation to another takes you out and straight back in, so it waits a moment before closing. */
+.field::after { content: ''; position: absolute; inset: -1px; border: 1px solid var(--accent); border-radius: inherit; pointer-events: none; clip-path: inset(0 50%); transition: clip-path 0.3s 0.12s cubic-bezier(0.32, 0.72, 0, 1); }
+.field:focus-within::after { clip-path: inset(0); transition-duration: 0.45s; transition-delay: 0s; }
 .field textarea { flex: 1; min-width: 0; resize: none; padding: 7px 4px 7px 14px; line-height: 20px; }
-.send { display: grid; place-items: center; width: 27px; height: 27px; margin: 3.5px; flex: none; border-radius: 50%; background: var(--accent); color: #fff; }
+.send { display: grid; place-items: center; width: 27px; height: 27px; margin: 3.5px; flex: none; border-radius: 50%; background: var(--accent); color: #fff; transition: background-color 0.25s, color 0.25s; }
 .send:disabled { opacity: 1; background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink-2); }
 .gap { flex: 1; }
 .composer-foot { display: flex; gap: 8px; margin: 5px 0 0 43px; }

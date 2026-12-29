@@ -1,9 +1,9 @@
-import { createRef, memo, PureComponent, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AgentItem, AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
 import { FOLDER } from '../shared/types.ts';
 import { Icon, stillness, threadTime, TRUST } from './bits.tsx';
+import { Bubble, growing, isShowing, nowShowing, Picture, pull, Reply, since } from './Bubble.tsx';
 import { highlight, languageOf, Markdown } from './markdown.tsx';
-import { Dots } from './Sidebar.tsx';
 import { attempt, engine, runInTerminal, useStore } from './store.ts';
 
 // ── Shaping ──────────────────────────────────────────────────────────────────
@@ -94,14 +94,14 @@ function Work({ tools, asking }: { tools: ToolItem[]; asking: Set<string> }) {
   );
 }
 
-const Bubble = memo(function Bubble({ item, tail }: { item: UserItem; tail: boolean }) {
+const Sent = memo(function Sent({ id, item, tail }: { id: string; item: UserItem; tail: boolean }) {
   const images = item.attachments.filter((a) => a.thumb);
   const files = item.attachments.filter((a) => !a.thumb);
   return (
     <div className="mine" title={`Sent with “${TRUST[item.trust].name}”`}>
-      {images.map((a) => <img key={a.path} className="shot" src={a.thumb} alt={a.name} />)}
-      {files.map((a) => <div key={a.path} className="bubble file"><Icon name={a.mime === FOLDER ? 'folder' : 'file'} /> {a.name}</div>)}
-      {item.text && <div className={`bubble ${tail ? 'tail' : ''}`}>{item.text}</div>}
+      {images.map((a) => <Picture key={a.path} conversation={id} src={a.thumb} alt={a.name} />)}
+      {files.map((a) => <Bubble key={a.path} mine conversation={id} className="file" says={a.name}><Icon name={a.mime === FOLDER ? 'folder' : 'file'} /> {a.name}</Bubble>)}
+      {item.text && <Bubble mine conversation={id} className={tail ? 'tail' : ''} says={item.text}>{item.text}</Bubble>}
     </div>
   );
 });
@@ -169,8 +169,8 @@ function Questions({ id, item }: { id: string; item: QuestionItem }) {
   if (item.state !== 'pending') {
     return (
       <>
-        <div className="theirs"><div className="bubble tail">{item.questions.map((q) => <p key={q.question}>{q.question}</p>)}</div></div>
-        {item.answers && <div className="mine" title={item.trust && `Sent with “${TRUST[item.trust].name}”`}><div className="bubble tail">{Object.values(item.answers).join('\n')}</div></div>}
+        <div className="theirs"><Bubble conversation={id} className="tail" says={item.id}>{item.questions.map((q) => <p key={q.question}>{q.question}</p>)}</Bubble></div>
+        {item.answers && <div className="mine" title={item.trust && `Sent with “${TRUST[item.trust].name}”`}><Bubble mine conversation={id} className="tail" says={item.id}>{Object.values(item.answers).join('\n')}</Bubble></div>}
       </>
     );
   }
@@ -201,92 +201,9 @@ function Questions({ id, item }: { id: string; item: QuestionItem }) {
   );
 }
 
-/** How hard a bubble is pulled to its new size: higher is quicker. */
-const PULL = 26;
-
-/**
- * What the agent says. Until there are words it's three dots, and then the same
- * bubble grows to fit them as they come. (A class, because only a class can
- * look at the bubble just before it changes.)
- */
-class Reply extends PureComponent<{ text: string; tail: boolean }, { dots: boolean }> {
-  static getDerivedStateFromProps({ text }: { text: string }) { return text.trim() ? null : { dots: true }; }
-  override state = { dots: false };
-  box = createRef<HTMLDivElement>();
-  /** While it's growing: how big it is, how fast that's changing, how big it needs to be, and how much of that is padding. */
-  size: Record<'width' | 'height', { now: number; speed: number; to: number; padding: number }> | undefined;
-  frame = 0;
-  last = 0;
-  leaving = 0;
-
-  override getSnapshotBeforeUpdate(): DOMRect { return this.box.current!.getBoundingClientRect(); }
-
-  override componentDidUpdate(prev: { text: string }, _: unknown, before: DOMRect): void {
-    const box = this.box.current!, words = box.querySelector<HTMLElement>('.md');
-    if (!words || prev.text === this.props.text) return;
-    if (stillness.matches || document.hidden) { this.settle(); this.setState({ dots: false }); return; }
-    if (!prev.text.trim()) {
-      box.querySelector('.dots')?.animate({ opacity: [1, 0] }, { duration: 100, fill: 'forwards' });
-      words.animate({ opacity: [0, 1] }, { delay: 60, duration: 180, easing: 'ease-out', fill: 'backwards' });
-      this.leaving = window.setTimeout(() => { this.setState({ dots: false }); }, 120);
-    }
-    // The words are laid out once, at the size they need, so they never re-wrap as the bubble catches up.
-    const size = this.size;
-    this.settle();
-    const after = box.getBoundingClientRect(), inside = words.getBoundingClientRect();
-    if (!size && after.width === before.width && after.height === before.height) return;
-    const side = (name: 'width' | 'height') => ({ now: before[name], speed: size?.[name].speed ?? 0, to: after[name], padding: after[name] - inside[name] });
-    this.size = { width: side('width'), height: side('height') };
-    words.style.width = `${inside.width}px`;
-    box.dataset.growing = '';
-    this.draw();
-    if (!size) this.last = performance.now();
-    this.frame = requestAnimationFrame(this.grow);
-  }
-
-  /** A spring that never overshoots. It keeps its speed when more words come, so there's one smooth movement and not one for each. */
-  grow = (time: number): void => {
-    const t = Math.min(Math.max(time - this.last, 0), 32) / 1000, fade = Math.exp(-PULL * t); // After a hiccup it carries on, and doesn't jump.
-    this.last = time;
-    for (const s of Object.values(this.size!)) {
-      const away = s.now - s.to, push = (s.speed + PULL * away) * t;
-      s.now = s.to + (away + push) * fade;
-      s.speed = (s.speed - PULL * push) * fade;
-    }
-    if (Object.values(this.size!).every((s) => Math.abs(s.now - s.to) < 0.3 && Math.abs(s.speed) < 12)) { this.settle(); return; }
-    this.draw();
-    this.frame = requestAnimationFrame(this.grow);
-  };
-
-  /** Words it hasn't reached yet fade out towards its edge. The closer it gets to its new size, the narrower the fade. */
-  draw(): void {
-    const box = this.box.current!, { width, height } = this.size!;
-    const fade = (s: typeof width, way: string) => { const edge = s.now - s.padding; return `linear-gradient(to ${way}, #000 ${edge - Math.min(Math.max(s.to - s.now, 0), 32)}px, transparent ${edge}px)`; };
-    box.style.width = `${width.now}px`;
-    box.style.height = `${height.now}px`;
-    box.querySelector<HTMLElement>('.md')!.style.maskImage = `${fade(width, 'right')}, ${fade(height, 'bottom')}`;
-  }
-
-  /** Done growing: back to being as big as what's in it. */
-  settle(): void {
-    cancelAnimationFrame(this.frame);
-    this.size = undefined;
-    const box = this.box.current!;
-    delete box.dataset.growing;
-    for (const e of [box, box.querySelector('.md')]) e?.removeAttribute('style');
-  }
-
-  override componentWillUnmount(): void { cancelAnimationFrame(this.frame); window.clearTimeout(this.leaving); }
-
-  override render() {
-    const { text, tail } = this.props;
-    return <div className="theirs"><div ref={this.box} className={`bubble ${tail ? 'tail' : ''}`}>{text.trim() && <Markdown text={text} />}{this.state.dots && <Dots />}</div></div>;
-  }
-}
-
 function View({ id, item, tail }: { id: string; item: Exclude<Item, ToolItem | AgentItem>; tail: boolean }) {
   switch (item.kind) {
-    case 'user': return <Bubble item={item} tail={tail} />;
+    case 'user': return <Sent id={id} item={item} tail={tail} />;
     case 'ask': return <Ask id={id} item={item} />;
     case 'plan': return <Plan id={id} item={item} />;
     case 'question': return <Questions id={id} item={item} />;
@@ -308,24 +225,54 @@ export function Thread({ conversation: c }: { conversation: Conversation }) {
   const asking = useMemo(() => new Set(items.flatMap((i) => (i.kind === 'ask' && i.state === 'pending' ? [i.id.replace(/^ask-/, '')] : []))), [items]);
   const box = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
-  const [away, setAway] = useState(false);
+  const [back, setBack] = useState(false);
 
   // Follow new messages only while you are at the bottom. Reading back is never interrupted.
   const lastTop = useRef(0);
-  const toEnd = () => { const el = box.current; if (el) { el.scrollTop = el.scrollHeight; lastTop.current = el.scrollTop; } };
-  const follow = () => {
-    // New text can land after you scroll up but before the scroll event does, so check where we really are.
-    const el = box.current!;
-    if (el.scrollTop < lastTop.current - 4 && el.scrollHeight - el.scrollTop - el.clientHeight > 60) pinned.current = false;
-    if (pinned.current) toEnd();
+  /** How far the end is from what you see. New messages add to it, and then it glides to nothing. */
+  const away = useRef({ now: 0, speed: 0, to: 0, frame: 0, last: 0 }).current;
+  const toGo = () => { const el = box.current!; return el.scrollHeight - el.clientHeight - el.scrollTop; };
+  const stop = () => { cancelAnimationFrame(away.frame); away.frame = away.now = away.speed = 0; };
+  const place = () => { const el = box.current!; el.scrollTop = el.scrollHeight - el.clientHeight - away.now; lastTop.current = el.scrollTop; };
+  /** New text can land after you scroll up but before the scroll event does, so check where we really are. */
+  const moved = (by: number, spare: number) => box.current!.scrollTop < lastTop.current - by && toGo() > away.now + spare;
+  const step = (time: number) => {
+    away.frame = 0;
+    if (!pinned.current || moved(1, 1)) { stop(); return; }
+    pull(away, 13, since(away.last, time));
+    away.last = time;
+    if (away.now < 0.5 && Math.abs(away.speed) < 12) stop(); else away.frame = requestAnimationFrame(step);
+    place();
   };
-  useLayoutEffect(() => { if (items.at(-1)?.kind === 'user') { pinned.current = true; toEnd(); } else follow(); }, [items, c.status]);
-  useLayoutEffect(() => { pinned.current = true; setAway(false); toEnd(); }, [c.id]);
+  const toEnd = (how: 'glide' | 'at once') => {
+    if (how === 'at once' || stillness.matches || document.hidden) { stop(); place(); return; }
+    away.now = Math.min(Math.max(toGo(), 0), box.current!.clientHeight); // From far away, only the last stretch.
+    if (away.now >= 0.5 && !away.frame) { away.last = performance.now(); away.frame = requestAnimationFrame(step); }
+    place();
+  };
+  useLayoutEffect(() => {
+    if (!isShowing(c.id)) { pinned.current = true; setBack(false); toEnd('at once'); return; }
+    if (items.at(-1)?.kind === 'user') pinned.current = true; else if (moved(4, 60)) pinned.current = false;
+    if (pinned.current) toEnd('glide');
+  }, [items, c.status, c.id]);
+  const loaded = useStore((s) => s.items[c.id] !== undefined);
+  useLayoutEffect(() => { if (loaded) nowShowing(c.id); return () => { nowShowing(null); }; }, [c.id, loaded]);
   useEffect(() => {
-    const watch = new ResizeObserver(follow);
-    watch.observe(box.current!);
-    watch.observe(box.current!.firstElementChild!); // Images take up room only once they've loaded.
-    return () => watch.disconnect();
+    const el = box.current!, inner = el.firstElementChild!;
+    let shape = '';
+    const watch = new ResizeObserver(() => {
+      const was = shape;
+      shape = `${el.clientWidth} ${el.clientHeight}`;
+      if (moved(4, 60)) pinned.current = false;
+      if (!pinned.current) return;
+      // A bubble that's growing and a window that's changing shape are smooth already, so stay right with them. Something like a picture that has just loaded isn't.
+      if (!growing.size && shape === was) { toEnd('glide'); return; }
+      away.now = Math.max(Math.min(away.now, toGo()), 0); // The message box shrinking makes room, so there's less far to go.
+      place();
+    });
+    watch.observe(el);
+    watch.observe(inner);
+    return () => { watch.disconnect(); stop(); };
   }, []);
 
   const last = items.at(-1);
@@ -340,26 +287,27 @@ export function Thread({ conversation: c }: { conversation: Conversation }) {
   return (
     <div className="thread-wrap">
       <div className="thread" ref={box} tabIndex={-1} role="log" aria-live="off" aria-label="Messages"
+        onWheel={(e) => { if (e.deltaY < 0) { cancelAnimationFrame(away.frame); away.frame = away.speed = 0; } }}
         onScroll={(e) => {
           const el = e.currentTarget;
           if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) { pinned.current = true; lastTop.current = el.scrollTop; }
           else if (el.scrollTop < lastTop.current - 4) pinned.current = false; // You moved, rather than the text growing.
-          setAway(!pinned.current);
+          setBack(!pinned.current);
         }}>
         <div className="thread-inner">
-          {!items.length && <div className="hello"><h2>What should we work on?</h2><p>Your messages go to Claude Code, working in <code>{c.cwd}</code>. Drop in files or paste a screenshot any time.</p></div>}
+          {!items.length && <div className="hello"><h2>What should we build?</h2><p>Your messages go to Claude Code, working in <code>{c.cwd}</code>. Drop in files or paste a screenshot any time.</p></div>}
           {[...blocks, ...(typing ? ['typing' as const] : [])].map((b, i) => {
             // Replies are told apart by their number, so that the dots and the words that take their place are one and the same bubble.
-            if (b === 'typing') return <Reply key={`${c.id}-${replies}`} text="" tail />;
+            if (b === 'typing') return <Reply key={`${c.id}-${replies}`} conversation={c.id} text="" tail />;
             if (b.type === 'time') { const t = threadTime(b.at); return <p key={b.id} className="time"><b>{t.day}</b> {t.time}</p>; }
             if (b.type === 'work') return <Work key={b.id} tools={b.tools} asking={asking} />;
             const { item, tail } = b;
-            if (item.kind === 'agent') return <Reply key={`${c.id}-${replies++}`} text={item.text} tail={tail && !(typing && i === blocks.length - 1)} />;
+            if (item.kind === 'agent') return <Reply key={`${c.id}-${replies++}`} conversation={c.id} text={item.text} tail={tail && !(typing && i === blocks.length - 1)} />;
             return <View key={item.id} id={c.id} item={item} tail={tail} />;
           })}
         </div>
       </div>
-      {away && <button type="button" className="to-end" aria-label="Jump to latest" title="Jump to latest" onClick={() => { pinned.current = true; toEnd(); }}><Icon name="down" size={18} /></button>}
+      {back && <button type="button" className="to-end" aria-label="Jump to latest" title="Jump to latest" onClick={() => { pinned.current = true; toEnd('glide'); }}><Icon name="down" size={18} /></button>}
       <p className="sr-only" role="status">{c.status === 'working' ? 'Working' : c.status === 'needs-you' ? 'Needs your answer' : last?.kind === 'note' ? last.text : ''}</p>
     </div>
   );
