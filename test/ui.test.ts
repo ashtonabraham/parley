@@ -413,8 +413,10 @@ test('images can be pasted and seen before sending', { skip }, async () => {
     document.getElementById('composer')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
   });
   await page.locator('.tray img').waitFor();
+  const asked = mock.requests.length;
   await say('What do you see?');
   await page.locator('.mine img.shot').waitFor();
+  for (let i = 0; i < 200 && mock.requests.length === asked; i++) await page.waitForTimeout(50); // The same reply is already there from before, so it can't be what to wait for.
   await thread().getByText('Happy to help').last().waitFor();
   assert.match(JSON.stringify(mock.requests.at(-1)!.messages), /"type":"image"/);
   await idle();
@@ -639,18 +641,27 @@ test('the colored box glides to the conversation you choose, quicker the further
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
-/** Clicks a button, then notes where things are on every frame until they've settled. */
+/**
+ * Clicks a button, then notes where things are at each step until they've settled.
+ * The steps are taken by hand. Left to run, the whole slide can be over before a busy machine draws its next frame.
+ */
 const during = (button: string, parts: Record<string, string>) => page.evaluate(async ([button, parts]) => {
   const app = document.querySelector<HTMLElement>('.app')!;
-  document.querySelector<HTMLElement>(`button[aria-label="${button}"], .panels button[aria-label^="${button}"]`)!.click();
   const seen: Record<string, { left: number; right: number; top: number; width: number } | null>[] = [];
-  do {
-    seen.push(Object.fromEntries(Object.entries(parts).map(([name, selector]) => {
-      const e = document.querySelector<HTMLElement>(selector), r = e?.getBoundingClientRect();
-      return [name, r ? { left: r.left, right: r.right, top: r.top, width: e!.offsetWidth } : null];
-    })));
+  const look = () => seen.push(Object.fromEntries(Object.entries(parts).map(([name, selector]) => {
+    const e = document.querySelector<HTMLElement>(selector), r = e?.getBoundingClientRect();
+    return [name, r ? { left: r.left, right: r.right, top: r.top, width: e!.offsetWidth } : null];
+  })));
+  document.querySelector<HTMLElement>(`button[aria-label="${button}"], .panels button[aria-label^="${button}"]`)!.click();
+  const moving = document.getAnimations().filter((a) => a.effect!.getComputedTiming().endTime !== Infinity);
+  for (const a of moving) a.pause();
+  for (let time = 0; !time || (time < 420 && app.dataset.sliding !== undefined); time += 30) {
+    for (const a of moving) a.currentTime = time;
+    look();
     await new Promise(requestAnimationFrame);
-  } while (app.dataset.sliding !== undefined);
+  }
+  for (const a of moving) a.finish();
+  while (app.dataset.sliding !== undefined) await new Promise(requestAnimationFrame);
   return seen;
 }, [button, parts] as const);
 /** Goes one way only, and does move. */
@@ -695,7 +706,9 @@ test('the first panel comes in from the side and the next from the bottom, every
 
   // The next one rises into place below it. Close the first, and it goes right as the second moves up.
   const second = await during('Changes', { changes: '[data-panel=changes]', terminal: '[data-panel=terminal]' });
-  assert.ok(steady(second.map((s) => s.changes!.top), -1) && second.every((s) => s.terminal!.top === 0 && s.changes!.left === s.terminal!.left));
+  const paths = JSON.stringify(second);
+  assert.ok(steady(second.map((s) => s.changes!.top), -1), `it rises all the way: ${paths}`);
+  assert.ok(second.every((s) => s.terminal!.top === 0 && s.changes!.left === s.terminal!.left), `straight up, below the other: ${paths}`);
   assert.ok(await page.locator('[data-panel=changes]').evaluate((e) => e.getBoundingClientRect().top > 300 && Math.round(e.getBoundingClientRect().bottom) === 840));
   const first = await during('Close Terminal', { changes: '[data-panel=changes]', terminal: '[data-panel=terminal]' });
   assert.ok(steady(first.map((s) => s.changes!.top), -1) && steady(first.flatMap((s) => (s.terminal ? [s.terminal.left] : [])), 1) && first.every((s) => !s.terminal || s.terminal.top === 0));
