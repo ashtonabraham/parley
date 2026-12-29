@@ -15,6 +15,7 @@ A Mac app for working with Claude Code the way you'd message a person. You ask, 
 - **Add what it needs.** The plus button beside the message box adds files, photos or a whole folder, and lists your project's files and slash commands. Claude can use a folder you add the way it uses the project, under the same rules, for the rest of that conversation.
 - **Choose the model and effort.** Pick both under the message box, per conversation, even partway through.
 - **Find it again.** Conversations are named after what they're about, and the name keeps up as the work moves on. Double-click a name to choose your own, or right-click for more.
+- **Just the chat.** The arrow at the bottom of the sidebar (⌘B) hides it. The same arrow, in the bottom left corner, brings it back.
 - **Your colors.** Parley matches your Mac until you click the sun or moon at the bottom of the sidebar. The dot beside it changes the color theme.
 - **Run and look.** Each conversation has its own terminals, as many as you need, in zsh or bash, with two on show at once if you like. When a dev server starts, there or in Claude's hands, it opens in the preview, and one button attaches a screenshot to your next message.
 

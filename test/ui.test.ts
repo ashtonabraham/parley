@@ -522,7 +522,7 @@ test('all three panels at once: stacked, side by side when there is room, withou
   await page.locator('.xterm').click();
   await page.keyboard.press('Control+c');
   await page.getByRole('button', { name: 'Show all' }).click();
-  assert.equal(await page.locator('.inspector').count(), 0);
+  await page.locator('.inspector').waitFor({ state: 'detached' });
 });
 
 /** Where a menu is as it starts to open, and once it has. */
@@ -637,6 +637,122 @@ test('the colored box glides to the conversation you choose, quicker the further
   const calm = await glide(0);
   assert.ok(calm.time === 0 && calm.still);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+});
+
+/** Clicks a button, then notes where things are on every frame until they've settled. */
+const during = (button: string, parts: Record<string, string>) => page.evaluate(async ([button, parts]) => {
+  const app = document.querySelector<HTMLElement>('.app')!;
+  document.querySelector<HTMLElement>(`button[aria-label="${button}"], .panels button[aria-label^="${button}"]`)!.click();
+  const seen: Record<string, { left: number; right: number; top: number; width: number } | null>[] = [];
+  do {
+    seen.push(Object.fromEntries(Object.entries(parts).map(([name, selector]) => {
+      const e = document.querySelector<HTMLElement>(selector), r = e?.getBoundingClientRect();
+      return [name, r ? { left: r.left, right: r.right, top: r.top, width: e!.offsetWidth } : null];
+    })));
+    await new Promise(requestAnimationFrame);
+  } while (app.dataset.sliding !== undefined);
+  return seen;
+}, [button, parts] as const);
+/** Goes one way only, and does move. */
+const steady = (values: number[], way: 1 | -1) => values.every((v, i) => !i || (v - values[i - 1]!) * way >= -0.5) && (values.at(-1)! - values[0]!) * way > 40;
+
+test('the first panel comes in from the side and the next from the bottom, everything is laid out only once, and you can change your mind halfway', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (let open = await page.locator('.panels [aria-pressed=true]').count(); open; open = await page.locator('.panels [aria-pressed=true]').count()) { await page.locator('.panels [aria-pressed=true]').first().click(); await page.waitForTimeout(500); }
+  for (const row of await page.locator('.row-main').all()) { await row.click(); if (await page.locator('.mine').count()) break; }
+  await page.waitForFunction(() => document.querySelector('.theirs .bubble') && !document.querySelector('.gliding'));
+  const parts = { panel: '[data-panel=terminal]', terminal: '.xterm', mine: '.mine', theirs: '.theirs .bubble', send: '.send' };
+  const widths = (seen: Awaited<ReturnType<typeof during>>, part: string) => new Set(seen.flatMap((s) => (s[part] ? [s[part].width] : [])));
+
+  const opening = await during('Terminal', parts);
+  assert.ok(steady(opening.map((s) => s.panel!.left), -1) && opening[0]!.panel!.left > 1200, 'it comes in from the side');
+  assert.ok(opening.every((s) => s.panel!.top === 0), 'and straight across');
+  assert.ok(steady(opening.map((s) => s.send!.right), -1), 'and the chat makes room');
+  for (const part of ['panel', 'theirs', 'mine']) assert.equal(widths(opening, part).size, 1, `${part} is laid out once`);
+  const closing = await during('Terminal', parts);
+  assert.ok(steady(closing.flatMap((s) => (s.panel ? [s.panel.left] : [])), 1), 'it goes back out the same way');
+  for (const part of ['panel', 'terminal', 'theirs', 'mine']) assert.equal(widths(closing, part).size, 1, `${part} is laid out once`);
+  assert.equal(await page.locator('.inspector, .fading').count(), 0, 'and nothing is left behind');
+
+  // Closed and opened again before it has gone: it turns around, and it's still the same terminal.
+  await during('Terminal', parts);
+  const jump = await page.evaluate(async () => {
+    const button = document.querySelector<HTMLElement>('.panels button[aria-label=Terminal]')!, panel = document.querySelector('[data-panel=terminal]')!;
+    const frame = () => new Promise(requestAnimationFrame);
+    button.click();
+    for (const a of document.getAnimations()) { a.pause(); a.currentTime = 200; }
+    await frame();
+    const was = panel.getBoundingClientRect().left;
+    button.click();
+    for (const a of document.getAnimations()) { a.pause(); a.currentTime = 0; }
+    const is = panel.getBoundingClientRect().left;
+    for (const a of document.getAnimations()) a.play();
+    return { was, moved: Math.abs(is - was), same: panel === document.querySelector('[data-panel=terminal]') };
+  });
+  assert.ok(jump.same && jump.moved < 2 && jump.was > 820, JSON.stringify(jump));
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('.app')!.dataset.sliding === undefined);
+  assert.equal(await page.locator('[data-panel=terminal]').evaluate((e) => e.getBoundingClientRect().right), 1320);
+
+  // The next one rises into place below it. Close the first, and it goes right as the second moves up.
+  const second = await during('Changes', { changes: '[data-panel=changes]', terminal: '[data-panel=terminal]' });
+  assert.ok(steady(second.map((s) => s.changes!.top), -1) && second.every((s) => s.terminal!.top === 0 && s.changes!.left === s.terminal!.left));
+  assert.ok(await page.locator('[data-panel=changes]').evaluate((e) => e.getBoundingClientRect().top > 300 && Math.round(e.getBoundingClientRect().bottom) === 840));
+  const first = await during('Close Terminal', { changes: '[data-panel=changes]', terminal: '[data-panel=terminal]' });
+  assert.ok(steady(first.map((s) => s.changes!.top), -1) && steady(first.flatMap((s) => (s.terminal ? [s.terminal.left] : [])), 1) && first.every((s) => !s.terminal || s.terminal.top === 0));
+  assert.deepEqual(await page.locator('[data-panel]').evaluateAll((all) => all.map((e) => [(e as HTMLElement).dataset.panel, e.getBoundingClientRect().top])), [['changes', 0]]);
+  // Close the lower one instead. The upper one is full height at once, so it mustn't cover the one that's leaving.
+  await during('Terminal', {});
+  const lower = await page.evaluate(async () => {
+    document.querySelector<HTMLElement>('[aria-label="Close Terminal"]')!.click();
+    const [changes, terminal] = ['changes', 'terminal'].map((p) => document.querySelector(`[data-panel=${p}]`)!);
+    return { tall: changes!.getBoundingClientRect().height, front: Number(getComputedStyle(terminal!).zIndex) > Number(getComputedStyle(changes!).zIndex), top: terminal!.getBoundingClientRect().top };
+  });
+  assert.ok(lower.tall === 840 && lower.front && lower.top > 300, JSON.stringify(lower));
+  await page.locator('[data-panel=terminal]').waitFor({ state: 'detached' });
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal((await during('Changes', {})).length, 1);
+  assert.equal(await page.locator('.inspector').count(), 0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+});
+
+test('the sidebar can be hidden, leaving the chat, and brought back', { skip }, async () => {
+  const at = (selector: string) => page.locator(selector).first().evaluate((e) => { const { left, right, top, bottom } = e.getBoundingClientRect(); return { left, right, top, bottom }; });
+  const settled = (left: number) => page.waitForFunction((x) => document.querySelector('main')!.getBoundingClientRect().left === x && document.getAnimations().length === 0, left);
+  const hidden = () => page.locator('.sidebar').evaluate((e) => (e as HTMLElement).inert && getComputedStyle(e).visibility === 'hidden');
+  if (await page.getByRole('button', { name: 'Show all' }).getAttribute('aria-pressed') === 'true') await page.getByRole('button', { name: 'Show all' }).click();
+  for (const open of await page.locator('.panels [aria-pressed=true]').all()) await open.click();
+  await settled(292);
+
+  // Globes stand clear of the words, and of the dot that says something is new.
+  const [dot, globe, words] = [await at('.row .dot'), await at('.row .globe'), await at('.row .row-text')];
+  assert.ok(words.left - globe.right >= 14 && globe.left - dot.right >= 4);
+
+  // It slides, and the arrow goes with it to the corner without covering anything.
+  const seen = await during('Hide sidebar', { sidebar: '.sidebar', paper: '.paper', arrow: '.tuck button', name: '.who' });
+  for (const part of ['sidebar', 'paper', 'arrow', 'name']) assert.ok(steady(seen.map((s) => s[part]!.right), -1), `${part} moves left all the way`);
+  assert.ok(seen.every((s) => Math.abs(s.sidebar!.right - s.paper!.left) < 1), 'the chat follows the edge of the sidebar');
+  await settled(0);
+  assert.equal((await at('main')).right, 1320);
+  assert.ok(await hidden());
+  assert.ok((await at('.who')).left >= 84, 'the name is clear of the window buttons');
+  const [arrow, plus, chip] = [await at('.tuck button'), await at('.composer .round'), await at('.composer .chip')];
+  assert.ok(arrow.left > 0 && arrow.top >= plus.bottom && arrow.right <= chip.left && arrow.bottom < 840, 'the arrow has its own place');
+  await shot('10-no-sidebar');
+
+  // It stays that way, until you ask for it or for something that's in it.
+  await page.reload();
+  await page.getByRole('button', { name: 'Show sidebar' }).waitFor();
+  await settled(0);
+  await page.keyboard.press('ControlOrMeta+k');
+  await settled(292);
+  await page.waitForFunction(() => document.activeElement?.getAttribute('type') === 'search');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+b');
+  await settled(0);
+  await page.getByRole('button', { name: 'Show sidebar' }).click();
+  await settled(292);
+  assert.ok(!(await hidden()));
 });
 
 test('everything clickable shows the pointing hand', { skip }, async () => {

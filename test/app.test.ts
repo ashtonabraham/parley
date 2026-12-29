@@ -120,7 +120,7 @@ test('one click switches light and dark, it reaches the terminal, and is remembe
     assert.equal(new Set(shapes).size, 3);
     assert.equal(await page.getByRole('menu').count(), 0);
     await page.waitForFunction((want) => matchMedia('(prefers-color-scheme: dark)').matches === want, dark);
-    assert.equal(await background('main'), main);
+    assert.equal(await page.locator('.paper').evaluate((e) => getComputedStyle(e, '::before').backgroundColor), main);
     await page.waitForFunction((want) => getComputedStyle(document.querySelector('.xterm-viewport')!).backgroundColor === want || getComputedStyle(document.querySelector('.xterm-scrollable-element')!).backgroundColor === want, terminal);
   }
   assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'settings.json'), 'utf8')), { theme: 'light' });

@@ -133,13 +133,14 @@ export function Sidebar() {
   const selected = useStore((s) => s.selected);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const open = useStore((s) => s.sidebar);
   const field = useRef<HTMLInputElement>(null);
   const list = useGlide(selected);
   useEffect(() => { if (searching) field.current?.focus({ preventScroll: true }); }, [searching]);
   const q = query.trim().toLowerCase();
   const shown = q ? conversations.filter((c) => `${c.title} ${projectName(c.cwd)} ${c.preview}`.toLowerCase().includes(q)) : conversations;
   return (
-    <nav className="sidebar" aria-label="Conversations">
+    <nav className="sidebar" aria-label="Conversations" inert={!open}>
       <div className="sidebar-top drag">
         <div className={`search ${searching ? 'open' : ''}`}>
           <button type="button" aria-label="Search" title="Search (⌘K)" aria-expanded={searching} onClick={() => { if (searching) field.current?.focus(); else setSearching(true); }}><Icon name="search" size={15} /></button>

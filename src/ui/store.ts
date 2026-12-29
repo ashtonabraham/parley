@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { slide } from './slide.ts';
 import type { Bridge, Changes, Conversation, Engine, Health, Item, ModelOption, SlashCommand, TerminalInfo, Upload } from '../shared/types.ts';
 
 declare global { interface Window { parley: Bridge } }
@@ -16,8 +17,12 @@ export interface State {
   conversations: Conversation[];
   items: Record<string, Item[]>;
   selected: string | null;
-  /** Open panels, always in the order above. */
+  /** Whether the list of conversations is on show. */
+  sidebar: boolean;
+  /** Open panels, in the order you opened them, which is how they stack. */
   panels: Panel[];
+  /** Panels that were just closed, and the place each is sliding out from. */
+  leaving: Partial<Record<Panel, { right: number; top: number; width: number; height: number }>>;
   /** Set when you open or switch terminals yourself, so the one you see takes the keyboard just that once. */
   focusTerminal: boolean;
   terminals: Record<string, TerminalInfo[]>;
@@ -35,8 +40,10 @@ export interface State {
   toast: string | null;
 }
 
+function savedSidebar(): boolean { try { return localStorage.getItem('sidebar') !== 'hidden'; } catch { return true; } }
+
 let state: State = {
-  ready: false, health: null, conversations: [], items: {}, selected: null, panels: [], focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
+  ready: false, health: null, conversations: [], items: {}, selected: null, sidebar: savedSidebar(), panels: [], leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
   servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null,
 };
 const listeners = new Set<() => void>();
@@ -163,6 +170,11 @@ export async function refreshChanges(id: string): Promise<void> {
 }
 
 const EMPTY: Draft = { text: '', uploads: [], comments: [] };
+export function toggleSidebar(): void {
+  slide({ sidebar: !state.sidebar });
+  try { localStorage.setItem('sidebar', state.sidebar ? 'shown' : 'hidden'); } catch { /* It still changes for now. */ }
+}
+
 export const draftOf = (s: State, id: string): Draft => s.drafts[id] ?? EMPTY;
 export function editDraft(id: string, patch: Partial<Draft>): void {
   setState({ drafts: { ...state.drafts, [id]: { ...draftOf(state, id), ...patch } } });
@@ -235,7 +247,7 @@ export async function runInTerminal(id: string, line: string): Promise<void> {
   openPanel('terminal');
 }
 
-export const openPanel = (panel: Panel): void => setState({ panels: PANELS.filter((p) => p === panel || state.panels.includes(p)), focusTerminal: panel === 'terminal' });
-export const closePanel = (panel: Panel): void => setState({ panels: state.panels.filter((p) => p !== panel) });
+export const openPanel = (panel: Panel): void => slide({ panels: state.panels.includes(panel) ? state.panels : [...state.panels, panel], focusTerminal: panel === 'terminal' });
+export const closePanel = (panel: Panel): void => slide({ panels: state.panels.filter((p) => p !== panel) });
 export const togglePanel = (panel: Panel): void => (state.panels.includes(panel) ? closePanel(panel) : openPanel(panel));
-export const toggleAll = (): void => setState({ panels: state.panels.length === PANELS.length ? [] : PANELS, focusTerminal: false });
+export const toggleAll = (): void => slide({ panels: state.panels.length === PANELS.length ? [] : [...state.panels, ...PANELS.filter((p) => !state.panels.includes(p))], focusTerminal: false });

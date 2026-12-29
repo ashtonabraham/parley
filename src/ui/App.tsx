@@ -3,16 +3,20 @@ import { Icon, projectName, RenameField } from './bits.tsx';
 import { attach, Composer } from './Composer.tsx';
 import { Inspector, NAMES } from './Inspector.tsx';
 import { NewButton, Sidebar } from './Sidebar.tsx';
-import { attempt, engine, getState, newConversation, PANELS, select, shell, start, toggleAll, togglePanel, useStore, type Panel } from './store.ts';
+import { present } from './slide.ts';
+import { attempt, engine, getState, newConversation, PANELS, select, shell, start, toggleAll, togglePanel, toggleSidebar, useStore, type Panel } from './store.ts';
 import { Thread } from './Thread.tsx';
 
 function run(command: string): boolean {
-  const { selected, conversations } = getState();
+  const { selected, conversations, sidebar } = getState();
+  // These two live in the sidebar, so bring it back first.
+  if (!sidebar && (command === 'new' || command === 'find')) { toggleSidebar(); requestAnimationFrame(() => run(command)); return true; }
   const step = (by: number) => { const i = conversations.findIndex((c) => c.id === selected); const next = conversations[i + by]; if (next) void select(next.id); };
   if (command.startsWith('open:')) void select(command.slice(5));
   else if (command === 'new') document.querySelector<HTMLButtonElement>('.sidebar-top .icon-btn')?.click();
   else if (command === 'find') document.querySelector<HTMLButtonElement>('.search button')?.click();
   else if (command === 'attach') { const picker = document.querySelector<HTMLInputElement>('.composer input[type=file]'); if (!picker) return false; picker.click(); }
+  else if (command === 'sidebar') toggleSidebar();
   else if (command === 'stop') { if (selected) void attempt(engine.stop(selected)); }
   else if (command === 'previous') step(-1);
   else if (command === 'next') step(1);
@@ -22,7 +26,7 @@ function run(command: string): boolean {
   else return false;
   return true;
 }
-const KEYS: Record<string, string> = { n: 'new', k: 'find', u: 'attach', '.': 'stop', '{': 'previous', '}': 'next', '[': 'previous', ']': 'next', '1': 'changes', '2': 'terminal', '3': 'preview', '0': 'all', Enter: 'allow' };
+const KEYS: Record<string, string> = { n: 'new', k: 'find', u: 'attach', b: 'sidebar', '.': 'stop', '{': 'previous', '}': 'next', '[': 'previous', ']': 'next', '1': 'changes', '2': 'terminal', '3': 'preview', '0': 'all', Enter: 'allow' };
 
 function Title({ id, title }: { id: string; title: string }) {
   const [editing, setEditing] = useState(false);
@@ -49,6 +53,8 @@ export function App() {
   const selected = useStore((s) => s.selected);
   const conversation = useStore((s) => s.conversations.find((c) => c.id === s.selected));
   const panels = useStore((s) => s.panels);
+  const sidebar = useStore((s) => s.sidebar);
+  const leaving = useStore((s) => s.leaving);
   const changes = useStore((s) => (s.selected ? s.changes[s.selected] : undefined));
   const server = useStore((s) => (s.selected ? s.servers[s.selected] : undefined));
   const toast = useStore((s) => s.toast);
@@ -77,12 +83,15 @@ export function App() {
 
   if (!ready) return null;
   const files = changes?.files.length ?? 0;
+  const tuck = `${sidebar ? 'Hide' : 'Show'} sidebar`;
 
   return (
-    <div className={`app ${panels.length ? 'with-panel' : ''}`}
+    <div className={`app ${panels.length ? 'with-panel' : ''} ${sidebar ? '' : 'no-sidebar'}`}
       onDragOver={(e) => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) setDropping(true); }}
       onDragLeave={(e) => { if (!e.relatedTarget) setDropping(false); }} onDrop={(e) => void onDrop(e)}>
       <Sidebar />
+      <div className="tuck"><button type="button" className="icon-btn" aria-label={tuck} title={`${tuck} (⌘B)`} onClick={toggleSidebar}><Icon name="tuck" size={18} /></button></div>
+      <i className="paper" />
       <main>
         <header className="top drag">
           {conversation && (
@@ -112,7 +121,7 @@ export function App() {
             </div>
           )}
       </main>
-      {panels.length > 0 && conversation && <Inspector id={conversation.id} panels={panels} />}
+      {present(panels, leaving).length > 0 && conversation && <Inspector id={conversation.id} panels={panels} leaving={leaving} />}
       {dropping && <div className="dropzone">Drop to attach, or drop a folder to start there</div>}
       {toast && <div className="toast" role="alert">{toast}</div>}
     </div>
