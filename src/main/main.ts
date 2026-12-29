@@ -57,11 +57,12 @@ const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.
 function savedTheme(): Theme {
   try { const { theme } = JSON.parse(readFileSync(settingsFile(), 'utf8')); return THEMES.includes(theme) ? theme : 'system'; } catch { return 'system'; }
 }
-function setTheme(theme: Theme): void {
+function setTheme(theme: Theme): boolean {
   if (!THEMES.includes(theme)) throw new Error('Unknown theme');
   nativeTheme.themeSource = theme;
   writeFileSync(`${settingsFile()}.tmp`, JSON.stringify({ theme }));
   renameSync(`${settingsFile()}.tmp`, settingsFile());
+  return nativeTheme.shouldUseDarkColors;
 }
 
 function openExternal(url: string): void { if (/^https?:\/\//i.test(url)) void shell.openExternal(url); }
@@ -119,7 +120,7 @@ function buildMenu(): void {
     { label: 'File', submenu: [cmd('New Conversation', 'CmdOrCtrl+N', 'new'), { type: 'separator' }, { role: 'close' }] },
     { role: 'editMenu' },
     { label: 'Conversation', submenu: [cmd('Find…', 'CmdOrCtrl+K', 'find'), cmd('Stop', 'CmdOrCtrl+.', 'stop'), { type: 'separator' }, cmd('Previous', 'CmdOrCtrl+Shift+[', 'previous'), cmd('Next', 'CmdOrCtrl+Shift+]', 'next')] },
-    { label: 'View', submenu: [cmd('Changes', 'CmdOrCtrl+1', 'changes'), cmd('Terminal', 'CmdOrCtrl+2', 'terminal'), cmd('Preview', 'CmdOrCtrl+3', 'preview'), cmd('All Panels', 'CmdOrCtrl+0', 'all'), { type: 'separator' }, cmd('Show or Hide Sidebar', 'CmdOrCtrl+B', 'sidebar'), { label: 'Match System Light or Dark', click: () => setTheme('system') }, { type: 'separator' }, { role: 'resetZoom', accelerator: 'CmdOrCtrl+Alt+0' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
+    { label: 'View', submenu: [cmd('Changes', 'CmdOrCtrl+1', 'changes'), cmd('Terminal', 'CmdOrCtrl+2', 'terminal'), cmd('Preview', 'CmdOrCtrl+3', 'preview'), cmd('All Panels', 'CmdOrCtrl+0', 'all'), { type: 'separator' }, cmd('Show or Hide Sidebar', 'CmdOrCtrl+B', 'sidebar'), { label: 'Match System Light or Dark', click: () => { if (win) win.webContents.send('command', 'match'); else setTheme('system'); } }, { type: 'separator' }, { role: 'resetZoom', accelerator: 'CmdOrCtrl+Alt+0' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
     { role: 'windowMenu' },
   ]));
 }

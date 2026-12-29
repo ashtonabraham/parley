@@ -4,6 +4,7 @@ import type { Conversation } from '../shared/types.ts';
 import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, stillness, TRUST, type MenuOption } from './bits.tsx';
 import { attempt, engine, newConversation, select, shell, useStore } from './store.ts';
 import { SunMoon } from './SunMoon.tsx';
+import { darkQuery, setTheme } from './theme.ts';
 
 export function NewButton({ children, className, label = 'New conversation' }: { children: React.ReactNode; className: string; label?: string }) {
   const conversations = useStore((s) => s.conversations);
@@ -91,7 +92,6 @@ function AccentMenu() {
   );
 }
 
-const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 function ThemeButton() {
   const [dark, setDark] = useState(darkQuery.matches);
   useEffect(() => {
@@ -100,7 +100,7 @@ function ThemeButton() {
     return () => darkQuery.removeEventListener('change', onChange);
   }, []);
   const next = dark ? 'light' : 'dark';
-  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} onClick={() => void attempt(shell.setTheme(next))}><SunMoon sun={dark} /></button>;
+  return <button type="button" className="icon-btn" aria-label={`Switch to ${next}`} title={`Switch to ${next}`} onClick={() => void attempt(setTheme(next))}><SunMoon sun={dark} /></button>;
 }
 
 /**

@@ -186,7 +186,8 @@ export interface Shell {
   /** Photograph part of the window. Null where unsupported. */
   capture(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;
   pathForFile(file: File): string;
-  setTheme(theme: Theme): Promise<void>;
+  /** Says whether that makes it dark. */
+  setTheme(theme: Theme): Promise<boolean>;
   canSetTheme: boolean;
   canCapture: boolean;
 }

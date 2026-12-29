@@ -36,6 +36,8 @@ Details that shaped it:
 
 **One switch for light and dark.** Styles, the terminal and the page in the preview all follow `prefers-color-scheme`. Choosing a theme only tells Electron to answer that question differently, so nothing needs to know there is a choice. It's saved in `settings.json`, which is read before the window opens so it never flashes the wrong color.
 
+**Light and dark fade as one picture.** Styles, the terminal and the preview all follow the Mac's setting, and each would need its own fade. Instead `theme.ts` uses a view transition: the browser keeps a picture of the window as it was and fades from it to the live one. The sidebar is see-through, and the Mac changes the layer behind it all at once, so the sidebar turns solid just before that and see-through again as the fade ends.
+
 **The color theme is one variable.** Everything colored uses `--accent`, and nothing else changes it, so your color means the same thing everywhere. Each theme is dark enough for white text.
 
 **A conversation's globe is worked out, not drawn.** `globe.ts` places its lines on a tilted sphere and hands the browser one gap's worth of turning, which it repeats. Its color is picked when the conversation is created and saved with it. `unusedColor` looks at every color in use, so no two conversations match, and a new one looks nothing like the latest few. With Reduce Motion on, the globe stays still and only the flash remains, slowed down.

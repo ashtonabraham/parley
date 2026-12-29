@@ -16,7 +16,7 @@ const bridge: Bridge = {
     openExternal: (url) => call('open-external', url) as Promise<void>,
     capture: (rect) => call('capture', rect) as Promise<string | null>,
     pathForFile: (file) => webUtils.getPathForFile(file),
-    setTheme: (theme) => call('set-theme', theme) as Promise<void>,
+    setTheme: (theme) => call('set-theme', theme) as Promise<boolean>,
     canSetTheme: true,
     canCapture: true,
   },

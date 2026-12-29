@@ -127,12 +127,59 @@ test('one click switches light and dark, it reaches the terminal, and is remembe
 
   // The View menu goes back to following the Mac. A fresh start opens in the saved choice, here the opposite.
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.find((i) => i.label === 'View')!.submenu!.items.find((i) => i.label === 'Match System Light or Dark')!.click());
-  assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'settings.json'), 'utf8')), { theme: 'system' });
+  const chosen = () => JSON.parse(readFileSync(path.join(data, 'settings.json'), 'utf8')).theme;
+  for (let i = 0; i < 100 && chosen() !== 'system'; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(chosen(), 'system');
   const theme = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors) ? 'light' : 'dark';
   const saved = tempDir('userdata');
   writeFileSync(path.join(saved, 'settings.json'), JSON.stringify({ theme }));
   const next = await launcher!.launch({ executablePath: electron!, args: [copy, '--no-sandbox', `--user-data-dir=${saved}`], env, colorScheme: null });
   try { assert.equal(await isDark(await next.firstWindow()), theme === 'dark'); } finally { await next.close(); }
+});
+
+test('light and dark fade into each other, and the sidebar is solid while the Mac changes what is behind it', { skip }, async () => {
+  const isDark = () => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  const button = page.locator('.sidebar-foot > button');
+  const still = () => page.waitForFunction(() => !document.getAnimations().some((a) => (a.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition')) && !('covered' in document.documentElement.dataset));
+  const { height, edge } = await page.evaluate(() => ({ height: innerHeight, edge: document.querySelector('.paper')!.getBoundingClientRect().left }));
+  /** How bright and how solid the window is at a point: an empty bit of the chat, and of the sidebar. */
+  const look = () => app.evaluate(async ({ BrowserWindow }, { height, edge }) => {
+    const at = async (x: number) => { const [b, g, r, solid] = (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage({ x, y: height - 5, width: 2, height: 2 })).toBitmap(); return { bright: (r! + g! + b!) / 3, solid: solid! / 255 }; };
+    return { chat: await at(Math.ceil(edge) + 3), side: await at(3) };
+  }, { height, edge });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await still();
+  const start = await isDark();
+  const before = await look();
+  assert.ok(before.side.solid < 0.8, 'you can see through the sidebar');
+
+  await button.click();
+  await page.waitForFunction(() => document.getAnimations().some((a) => (a.effect as KeyframeEffect).pseudoElement === '::view-transition-new(root)'));
+  const hold = async (time: number) => { await page.evaluate((time) => { for (const a of document.getAnimations()) { a.pause(); a.currentTime = time; } }, time); return look(); };
+  const [first, half] = [await hold(0), await hold(225)];
+  await page.evaluate(() => { for (const a of document.getAnimations()) a.finish(); });
+  await still();
+  const after = await look();
+  assert.equal(await isDark(), !start);
+  const shades = JSON.stringify({ before, first, half, after });
+  assert.ok(Math.abs(first.chat.bright - before.chat.bright) < 4, `it starts from how it was: ${shades}`);
+  assert.ok(Math.abs(half.chat.bright - (before.chat.bright + after.chat.bright) / 2) < 25, `it's halfway, halfway through: ${shades}`);
+  assert.ok(Math.abs(after.chat.bright - before.chat.bright) > 150, shades);
+  assert.ok(first.side.solid > 0.99 && after.side.solid < 0.8, `the sidebar is covered, then see-through again: ${shades}`);
+
+  // A second click before it's done waits its turn, and goes back.
+  await button.click();
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark && document.querySelector(dark ? '.sun' : '.moon'), start);
+  await button.click();
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark && document.querySelector(dark ? '.sun' : '.moon'), !start);
+  await still();
+
+  // With Reduce Motion on, it just switches.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await button.click();
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, start);
+  assert.equal(await page.evaluate(() => document.getAnimations().filter((a) => (a.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition')).length), 0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
 test('the preview screenshot button attaches a picture', { skip }, async () => {

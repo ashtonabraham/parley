@@ -4,6 +4,7 @@ import { attach, Composer } from './Composer.tsx';
 import { Inspector, NAMES } from './Inspector.tsx';
 import { NewButton, Sidebar } from './Sidebar.tsx';
 import { present } from './slide.ts';
+import { setTheme } from './theme.ts';
 import { attempt, engine, getState, newConversation, PANELS, select, shell, start, toggleAll, togglePanel, toggleSidebar, useStore, type Panel } from './store.ts';
 import { Thread } from './Thread.tsx';
 
@@ -17,6 +18,7 @@ function run(command: string): boolean {
   else if (command === 'find') document.querySelector<HTMLButtonElement>('.search button')?.click();
   else if (command === 'attach') { const picker = document.querySelector<HTMLInputElement>('.composer input[type=file]'); if (!picker) return false; picker.click(); }
   else if (command === 'sidebar') toggleSidebar();
+  else if (command === 'match') void attempt(setTheme('system'));
   else if (command === 'stop') { if (selected) void attempt(engine.stop(selected)); }
   else if (command === 'previous') step(-1);
   else if (command === 'next') step(1);
