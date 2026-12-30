@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { slide } from './slide.ts';
+import { settle, slide } from './slide.ts';
 import type { Bridge, Changes, Conversation, Engine, Health, Item, ModelOption, SlashCommand, TerminalInfo, Upload } from '../shared/types.ts';
 
 declare global { interface Window { parley: Bridge } }
@@ -21,8 +21,8 @@ export interface State {
   project: string | null;
   /** Whether the list of conversations is on show. */
   sidebar: boolean;
-  /** Open panels, in the order you opened them, which is how they stack. */
-  panels: Panel[];
+  /** Open panels, by conversation, in the order you opened them, which is how they stack. */
+  panels: Record<string, Panel[]>;
   /** Panels that were just closed, and the place each is sliding out from. */
   leaving: Partial<Record<Panel, { right: number; top: number; width: number; height: number }>>;
   /** Set when you open or switch terminals yourself, so the one you see takes the keyboard just that once. */
@@ -42,10 +42,16 @@ export interface State {
   toast: string | null;
 }
 
+function savedPanels(): State['panels'] {
+  try {
+    const saved = Object.entries(JSON.parse(localStorage.getItem('panels') ?? '{}') as State['panels']);
+    return Object.fromEntries(saved.map(([id, open]) => [id, open.filter((p) => PANELS.includes(p))]));
+  } catch { return {}; }
+}
 function savedSidebar(): boolean { try { return localStorage.getItem('sidebar') !== 'hidden'; } catch { return true; } }
 
 let state: State = {
-  ready: false, health: null, conversations: [], items: {}, selected: null, project: null, sidebar: savedSidebar(), panels: [], leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
+  ready: false, health: null, conversations: [], items: {}, selected: null, project: null, sidebar: savedSidebar(), panels: savedPanels(), leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
   servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null,
 };
 const listeners = new Set<() => void>();
@@ -92,6 +98,7 @@ window.parley.onEvent((e) => {
       setState({ conversations, items });
       if (!listed(state).length) setState({ project: null });
       if (state.selected === e.id) void select(listed(state)[0]?.id ?? null);
+      setPanels(e.id, []);
       break;
     }
     case 'item': {
@@ -150,7 +157,9 @@ export const listed = ({ conversations, project }: Pick<State, 'conversations' |
 
 export async function select(id: string | null): Promise<void> {
   const hidden = id !== null && !listed(state).some((c) => c.id === id); // You always see the one you're in.
-  setState({ selected: id, ...(hidden ? { project: null } : {}) });
+  // Each conversation has its own panels, and they're simply there. One that's still sliding out belongs to the conversation you're leaving.
+  if (Object.keys(state.leaving).length || panelsOf(state).join() !== panelsOf({ ...state, selected: id }).join()) settle();
+  setState({ selected: id, leaving: {}, ...(hidden ? { project: null } : {}) });
   if (!id) return;
   if (!state.items[id]) {
     const items = await attempt(engine.items(id));
@@ -272,10 +281,26 @@ export async function closeTerminal(terminalId: string): Promise<void> {
 /** Run something in a terminal of its own, so it can't land in the middle of whatever another one is doing. */
 export async function runInTerminal(id: string, line: string): Promise<void> {
   await newTerminal(id, { run: line });
-  openPanel('terminal');
+  openPanel('terminal', id);
 }
 
-export const openPanel = (panel: Panel): void => slide({ panels: state.panels.includes(panel) ? state.panels : [...state.panels, panel], focusTerminal: panel === 'terminal' });
-export const closePanel = (panel: Panel): void => slide({ panels: state.panels.filter((p) => p !== panel) });
-export const togglePanel = (panel: Panel): void => (state.panels.includes(panel) ? closePanel(panel) : openPanel(panel));
-export const toggleAll = (): void => slide({ panels: state.panels.length === PANELS.length ? [] : [...state.panels, ...PANELS.filter((p) => !state.panels.includes(p))], focusTerminal: false });
+const NO_PANELS: Panel[] = [];
+/** The panels open beside the conversation you're in. */
+export const panelsOf = (s: Pick<State, 'selected' | 'panels'>): Panel[] => (s.selected && s.panels[s.selected]) || NO_PANELS;
+/** Change what's open beside a conversation, and remember it for next time. */
+function setPanels(id: string, open: Panel[], focusTerminal = state.focusTerminal): void {
+  const { [id]: _was, ...others } = state.panels;
+  const panels = open.length ? { ...others, [id]: open } : others;
+  try { localStorage.setItem('panels', JSON.stringify(panels)); } catch { /* It still changes for now. */ }
+  if (id === state.selected) slide({ panels, focusTerminal }); else setState({ panels });
+}
+export function openPanel(panel: Panel, id = state.selected!): void {
+  const open = state.panels[id] ?? NO_PANELS;
+  setPanels(id, open.includes(panel) ? open : [...open, panel], panel === 'terminal');
+}
+export const closePanel = (panel: Panel): void => setPanels(state.selected!, panelsOf(state).filter((p) => p !== panel));
+export const togglePanel = (panel: Panel): void => (panelsOf(state).includes(panel) ? closePanel(panel) : openPanel(panel));
+export function toggleAll(): void {
+  const open = panelsOf(state);
+  setPanels(state.selected!, open.length === PANELS.length ? [] : [...open, ...PANELS.filter((p) => !open.includes(p))], false);
+}

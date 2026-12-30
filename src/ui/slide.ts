@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom';
 import { stillness } from './bits.tsx';
-import { getState, PANELS, setState, type Panel, type State } from './store.ts';
+import { getState, PANELS, panelsOf, setState, type Panel, type State } from './store.ts';
 
 const MOTION: KeyframeAnimationOptions = { duration: 420, easing: 'cubic-bezier(0.4, 0, 0.1, 1)' };
 /** Quick, so you never see two sets of words for long. */
@@ -23,6 +23,8 @@ function look(app: HTMLElement) {
     view: one('.thread-wrap')?.getBoundingClientRect(),
     /** These stretch between them. They are small, so laying them out again on every frame costs nothing. */
     bars: new Map(all('.top, .composer').map((e) => [e, { rect: e.getBoundingClientRect(), padding: getComputedStyle(e).paddingLeft }])),
+    /** The names beside the panels' icons, which tuck away when there's less room. */
+    names: new Map(all('.panels span').map((e) => { const { width, marginLeft, opacity } = getComputedStyle(e); return [e, { width, marginLeft, opacity }]; })),
     inspector: one('.inspector')?.getBoundingClientRect(),
     panels: new Map(all('[data-panel]').map((e) => [e.dataset.panel as Panel, { e, rect: e.getBoundingClientRect() }])),
   };
@@ -42,8 +44,8 @@ export function slide(change: Partial<State>): void {
   const edge = window.innerWidth;
 
   const before = look(app); // Mid-slide this is where things have got to, so changing your mind turns them around.
-  const hadPanels = getState().panels.length > 0;
-  const panels = change.panels ?? getState().panels;
+  const hadPanels = panelsOf(getState()).length > 0;
+  const panels = panelsOf({ ...getState(), ...change });
   const leaving: State['leaving'] = {};
   for (const [p, { rect }] of before.panels) if (!panels.includes(p)) leaving[p] = { right: edge - rect.right, top: rect.top, width: rect.width, height: rect.height };
 
@@ -108,6 +110,12 @@ export function slide(change: Partial<State>): void {
     }
   }
 
+  // In step with everything else. If they went by how much room there is so far, they'd go all at once partway, and the icons would jump back.
+  for (const [e, name] of after.names) {
+    const old = before.names.get(e);
+    if (old && old.width !== name.width) move(e, old, name);
+  }
+
   // The first panel comes in from the side, and any more rise from the bottom. Whichever you close goes out to the right,
   // in front of those that stay, which move over to fit.
   // The box around them moves too, and carries them with it, so what it does is taken off what each of them does.
@@ -141,6 +149,13 @@ export function slide(change: Partial<State>): void {
     if (Object.keys(getState().leaving).length) flushSync(() => setState({ leaving: {} }));
     for (const a of next) a.cancel(); // Only the ones holding a panel out of sight are left.
   }, () => { /* Something else was opened or closed first, and took over from here. */ });
+}
+
+/** Cut a slide short, with everything where it was going. */
+export function settle(): void {
+  for (const a of moving) a.cancel();
+  document.querySelector('.fading')?.remove();
+  delete document.querySelector<HTMLElement>('.app')?.dataset.sliding;
 }
 
 /** Panels on show, and any still on their way out, always in the same order so none is ever moved in the page. */

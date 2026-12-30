@@ -197,6 +197,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* How much Claude can do without asking. On a globe, the new one pops up as the old one shrinks away. */
 .badge { display: grid; place-items: center; width: 17px; height: 17px; flex: none; border-radius: 50%; background: var(--ink); color: var(--page); }
 .badge svg { stroke-width: 2.2; }
+.trust-icon { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.trust-icon path { transition: d 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
 .face { position: relative; display: grid; flex: none; }
 .face .badge { position: absolute; right: -4px; bottom: -3px; transform: scale(0); transition: transform 0.15s; }
 .face .badge.on { z-index: 1; transform: none; transition: transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1); }
@@ -223,7 +225,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .row.selected .globe { stroke: #fff; }
 .row.selected .badge { background: #fff; color: var(--accent); }
 /* The dots take the time's place while you point at a conversation, so the list stays calm. */
-.row-more { position: absolute; right: 7px; bottom: 26px; display: grid; place-items: center; width: 26px; height: 21px; border-radius: 6px; opacity: 0; color: var(--ink-2); }
+.row-more { position: absolute; right: 9px; bottom: 24px; display: grid; place-items: center; width: 22px; height: 25px; border-radius: 6px; opacity: 0; color: var(--ink-2); }
 .row.selected .row-more { color: #fff; opacity: 0; }
 .row-more:hover { background: var(--hover); color: var(--ink); }
 .row.selected .row-more:hover { background: rgb(255 255 255 / 0.2); }
@@ -266,6 +268,13 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .menu small { font-size: 12px; line-height: 1.35; color: var(--ink-2); overflow-wrap: anywhere; }
 .menu kbd { font: inherit; font-size: 13px; padding-left: 14px; color: var(--ink-2); }
 .menu-icon { width: 26px; display: grid; place-items: center; color: var(--ink-2); }
+/* A project's color, chosen from the menu of any conversation in it. */
+.colors { display: grid; grid-template-columns: repeat(6, 28px); justify-content: space-between; margin-top: 5px; padding: 8px 4px 2px; border-top: 0.5px solid var(--line); }
+.colors p { grid-column: 1 / -1; width: 0; min-width: 100%; padding: 0 5px 4px; font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu .colors button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; }
+.colors .project-dot { width: 16px; height: 16px; }
+.colors [aria-checked='true'] .project-dot { box-shadow: 0 0 0 2px var(--float), 0 0 0 4px var(--light); }
+@media (prefers-color-scheme: dark) { .colors [aria-checked='true'] .project-dot { box-shadow: 0 0 0 2px var(--float), 0 0 0 4px var(--dark); } }
 
 /* ── Header ─────────────────────────────────────────────────────────────── */
 .top { container: top / inline-size; height: 53px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 12px 0 20px; }
@@ -276,6 +285,9 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .panels button { display: flex; align-items: center; gap: 6px; height: 29px; padding: 0 10px; border-radius: 8px; color: var(--ink-2); font-size: 13px; }
 .panels button:hover { background: var(--hover); color: var(--ink); }
 .panels button[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+/* With less room the names tuck themselves away behind their icons. */
+.panels span { overflow: hidden; white-space: nowrap; interpolate-size: allow-keywords; transition: width 0.28s cubic-bezier(0.32, 0.72, 0, 1), margin-left 0.28s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s; }
+[data-sliding] .panels span { transition: none; } /* slide.ts moves them then. */
 .panels b { font-size: 11.5px; font-weight: 600; min-width: 18px; padding: 0 5px; line-height: 17px; text-align: center; border-radius: 9px; background: var(--accent); color: #fff; }
 .live { width: 7px; height: 7px; border-radius: 50%; background: #2fb350; }
 @media (prefers-color-scheme: dark) { .panels button[aria-pressed='true'] { color: color-mix(in srgb, var(--accent) 45%, #fff); } }
@@ -400,16 +412,54 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 .round { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%; background: var(--hover); color: var(--ink-2); }
 .round:hover, .round[aria-expanded='true'] { color: var(--ink); background: var(--theirs); }
 .field { position: relative; flex: 1; min-width: 0; display: flex; align-items: flex-end; border: 1px solid color-mix(in srgb, var(--ink) 20%, transparent); border-radius: 19px; }
-/* The colored border opens out from the middle, and closes back to it. Going from one conversation to another takes you out and straight back in, so it waits a moment before closing. */
-.field::after { content: ''; position: absolute; inset: -1px; border: 1px solid var(--accent); border-radius: inherit; pointer-events: none; clip-path: inset(0 50%); transition: clip-path 0.3s 0.12s cubic-bezier(0.32, 0.72, 0, 1); }
-.field:focus-within::after { clip-path: inset(0); transition-duration: 0.45s; transition-delay: 0s; }
+/* The glowing border opens out from the middle, and closes back to it. Going from one conversation to another takes you out and straight back in, so it waits a moment before closing. */
+.field::after { content: ''; position: absolute; inset: -2px; border: 2px solid color-mix(in oklab, var(--accent) 62%, #fff); border-radius: 20px; box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 14px color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; clip-path: inset(-24px 50%); transition: clip-path 0.3s 0.12s cubic-bezier(0.32, 0.72, 0, 1); }
+.field:focus-within::after { clip-path: inset(-24px); transition-duration: 0.45s; transition-delay: 0s; }
 .field textarea { flex: 1; min-width: 0; resize: none; padding: 7px 4px 7px 14px; line-height: 20px; }
-.send { display: grid; place-items: center; width: 27px; height: 27px; margin: 3.5px; flex: none; border-radius: 50%; background: var(--accent); color: #fff; transition: background-color 0.25s, color 0.25s; }
+.mic { display: grid; place-items: center; width: 27px; height: 27px; margin: 3.5px -1px 3.5px 0; flex: none; border-radius: 50%; color: var(--ink-2); }
+.mic:hover { background: var(--hover); color: var(--ink); }
+/* While you talk, the message box shows the sound going by instead. What was in it is only hidden. */
+.field[data-voice] > :not(.voice) { visibility: hidden; }
+.field[data-voice] > .send { opacity: 0; transition-duration: 0.1s; transition-delay: 0s; } /* Out of the way before the microphone gets there, and back once it has left. */
+.voice { position: absolute; inset: auto 0 0; display: flex; align-items: center; height: 34px; padding-left: 3.5px; }
+.voice > :where(:not(.voice-done)) { animation: voice 0.25s ease-out backwards; }
+.voice > time { animation-delay: 0.2s; } /* Once the button has gone by. */
+.voice > [role='status'] { animation-delay: 0.5s; } /* The microphone is usually on before there's any need to say so. */
+@keyframes voice { from { opacity: 0; } }
+.voice canvas { flex: 1; min-width: 0; height: 22px; margin: 0 10px 0 8px; mask: linear-gradient(90deg, transparent, #000 24px); transition: opacity 0.2s; }
+.voice:not([data-stage='listening']) canvas { opacity: 0.35; }
+.voice [role='status'] { flex: none; margin-right: 10px; color: var(--ink-2); font-size: 12px; }
+.voice time { flex: none; margin-right: 8px; color: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.voice .voice-done { outline: none; transition-duration: 0.36s; } /* The glow around the box already says where you are. */
+.voice .voice-done[aria-disabled='true'] { background: transparent; color: var(--ink-2); }
+.voice[data-stage='writing'] .voice-done[aria-disabled='true'] { color: var(--accent); }
+.mic-icon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.mic-icon path { transition: d 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
+.voice[data-stage='writing'] .mic-icon { animation: spinner 0.8s linear infinite; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@keyframes spinner { to { rotate: 1turn; } }
+.send { display: grid; place-items: center; width: 27px; height: 27px; margin: 3.5px; flex: none; border-radius: 50%; background: var(--accent); color: #fff; transition: background-color 0.25s, color 0.25s, opacity 0.2s 0.16s, visibility 0.2s 0.16s; }
 .send:disabled { opacity: 1; background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink-2); }
 .gap { flex: 1; }
 .composer-foot { display: flex; gap: 8px; margin: 5px 0 0 43px; }
 .chip { display: flex; white-space: nowrap; align-items: center; gap: 5px; padding: 3px 8px; margin-left: -4px; border-radius: 7px; font-size: 12px; color: var(--ink-2); }
 .chip:hover, .chip[aria-expanded='true'] { background: var(--hover); color: var(--ink); }
+/* They wait for a moment, so just passing over a button doesn't set them off. Each starts over when it's shown, and carries on while it fades, so leaving halfway doesn't make it jump. */
+.antic { --wide: 18px; display: none; width: 0; height: 18px; margin-block: -1px; margin-right: -5px; opacity: 0; transform: scale(0.2); transform-origin: 50% 100%; transition: width 0.22s cubic-bezier(0.32, 0.72, 0, 1), margin-right 0.22s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.12s, transform 0.22s, display 0.22s allow-discrete; }
+.chip:is(:hover, [aria-expanded='true']) .antic { display: block; width: var(--wide); margin-right: 0; opacity: 1; transform: none; transition: width 0.26s 0.1s cubic-bezier(0.32, 0.72, 0, 1), margin-right 0.26s 0.1s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.12s 0.12s, transform 0.36s 0.1s cubic-bezier(0.34, 1.56, 0.64, 1), display 0s allow-discrete; }
+@starting-style { .chip:is(:hover, [aria-expanded='true']) .antic { width: 0; margin-right: -5px; opacity: 0; transform: scale(0.2); } }
+.antic svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.antic.arm { --wide: 14px; }
+.arm svg { margin: 2px 0; }
+.arm path { stroke-width: 2; }
+.robot svg { margin: 1px; }
+.eyes { stroke-width: 2.8; }
+.arm path { animation: flex 1.8s 0.4s cubic-bezier(0.37, 0, 0.63, 1) backwards; }
+.eyes { animation: glance 1.5s 0.4s cubic-bezier(0.5, 0, 0.3, 1); }
+.head { animation: turn 1.5s 0.4s cubic-bezier(0.5, 0, 0.3, 1); }
+@keyframes flex { 0%, 66.7% { d: path("M22.4 14.4C20.8 14.0 19.0 13.4 15.8 13.4C13.0 13.4 11.0 14.5 9.6 15.3C7.9 12.2 5.5 10.3 3.4 9.0C3.8 8.2 4.2 7.1 4.0 6.1C3.7 4.1 1.9 2.0 0.0 1.9C-2.0 1.9 -4.5 3.9 -4.6 6.0C-4.7 8.1 -2.6 10.7 -0.7 11.7C0.5 14.5 1.7 16.7 2.4 18.8C2.4 20.6 3.6 21.7 5.6 21.7C11.0 22.0 17.0 21.8 22.4 20.8"); } 33.3% { d: path("M22.4 13.6C20.8 13.1 19.0 9.6 15.8 9.6C13.0 9.6 11.0 12.8 9.8 15.6C9.8 13.3 9.6 11.6 9.1 9.8C9.9 9.3 10.8 8.6 11.2 7.7C12.0 5.8 11.7 3.0 10.1 1.9C8.4 0.8 5.3 1.2 4.0 2.8C2.8 4.6 3.1 7.9 4.2 9.8C3.1 12.9 2.3 16.1 2.4 18.6C2.4 20.6 3.6 21.7 5.6 21.7C11.0 22.0 17.0 21.8 22.4 20.8"); } }
+@keyframes glance { 18%, 38% { transform: translateX(-2.1px); } 62%, 82% { transform: translateX(2.1px); } }
+@keyframes turn { 18%, 38% { transform: translateX(-0.6px); } 62%, 82% { transform: translateX(0.6px); } }
 .swatch { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--accent); }
 .tray { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 8px 43px; }
 .tray li { display: flex; align-items: center; gap: 7px; max-width: 280px; height: 32px; padding: 0 5px 0 9px; font-size: 12.5px; border-radius: 9px; background: var(--well); }
@@ -488,8 +538,8 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 .toast { position: fixed; z-index: 50; top: 64px; left: 50%; translate: -50%; max-width: 480px; padding: 9px 16px; border-radius: 12px; font-size: 13px; background: var(--ink); color: var(--page); }
 
 /* ── Smaller windows ────────────────────────────────────────────────────── */
-@container top (max-width: 680px) { .panels span { display: none; } }
+@container top (max-width: 680px) { .panels span { width: 0; margin-left: -6px; opacity: 0; } }
 @media (max-width: 1180px) { .app.with-panel { --sidebar: 232px; } }
 @media (max-width: 1000px) { .with-panel .sidebar { margin-left: calc(var(--sidebar) * -1); visibility: hidden; } .with-panel .tuck { display: none; } .with-panel .top { padding-left: 88px; } }
 @media (max-width: 860px) { .app { --sidebar: 232px; } }
-@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: 3s !important; transition: none !important; } .mark.running, .menu { animation: none; } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: 3s !important; transition: none !important; } .mark.running, .menu { animation: none; } .antic { display: none !important; } }

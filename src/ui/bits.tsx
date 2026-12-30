@@ -5,7 +5,7 @@ import { FAR, globeColor, NEAR } from './globe.ts';
 
 const PATHS = {
   newProject: 'M9.4 6H8.6L6.9 4H3.7A1.7 1.7 0 0 0 2 5.7v9.1a1.7 1.7 0 0 0 1.7 1.7h11a1.7 1.7 0 0 0 1.7-1.7v-3M14.5 9.9a4.4 4.4 0 1 0 0-8.8 4.4 4.4 0 0 0 0 8.8ZM14.5 3.5v4M12.5 5.5h4',
-  more: 'M5 10h.01M10 10h.01M15 10h.01',
+  more: 'M10 5h.01M10 10h.01M10 15h.01',
   all: 'M3 5a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 17 5v10a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15ZM10 3.5v13M3 10h7',
   split: 'M3 5a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 17 5v10a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15ZM10 3.5v13',
   search: 'M9 15A6 6 0 1 0 9 3a6 6 0 0 0 0 12ZM13.5 13.5 17 17',
@@ -142,7 +142,7 @@ export function RenameField({ title, onDone }: { title: string; onDone: (title: 
 }
 
 /** A menu at the pointer: right-click, two-finger click, or a ⋯ button. */
-export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: number; y: number }; label: string; options: MenuOption[]; onPick: (value: string) => void; onClose: () => void }) {
+export function ContextMenu({ at, label, options, onPick, onClose, children }: { at: { x: number; y: number }; label: string; options: MenuOption[]; onPick: (value: string) => void; onClose: () => void; children?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const quiet = useRef(false);
   const [pos, setPos] = useState(at);
@@ -162,17 +162,28 @@ export function ContextMenu({ at, label, options, onPick, onClose }: { at: { x: 
   }, []);
   const onKeyDown = (e: KeyboardEvent) => {
     const items = [...box.current!.querySelectorAll('button')];
-    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    const now = items.find((i) => i === document.activeElement) ?? items[0]!;
+    const middle = (i: HTMLElement) => i.offsetLeft + i.offsetWidth / 2;
+    /** To the next line, or around to the far end. Some lines hold several items, so go to the nearest. */
+    const line = (way: 1 | -1) => {
+      const ahead = items.filter((i) => (i.offsetTop - now.offsetTop) * way > 0);
+      const top = Math.min(...(ahead.length ? ahead : items).map((i) => i.offsetTop * way)) * way;
+      items.filter((i) => i.offsetTop === top).reduce((best, i) => (Math.abs(middle(i) - middle(now)) < Math.abs(middle(best) - middle(now)) ? i : best)).focus();
+    };
+    const along = (way: 1 | -1) => { const next = items[items.indexOf(now) + way]; if (next?.parentElement === now.parentElement && now.parentElement !== box.current) next!.focus(); };
     if (e.key === 'Escape' || e.key === 'Tab') onClose();
     else if (quiet.current && e.key.startsWith('Arrow')) quiet.current = false;
-    else if (e.key === 'ArrowDown') items[(i + 1) % items.length]!.focus();
-    else if (e.key === 'ArrowUp') items[(i - 1 + items.length) % items.length]!.focus();
+    else if (e.key === 'ArrowDown') line(1);
+    else if (e.key === 'ArrowUp') line(-1);
+    else if (e.key === 'ArrowRight') along(1);
+    else if (e.key === 'ArrowLeft') along(-1);
     else return;
     e.preventDefault();
   };
   return createPortal(
     <div ref={box} className="menu context" role="menu" aria-label={label} style={{ left: pos.x, top: pos.y, transformOrigin: `${at.x - pos.x}px ${at.y - pos.y}px` }} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()} {...keepPress}>
       {options.map((o) => <button key={o.value} type="button" role="menuitem" className={o.danger ? 'danger' : ''} onClick={() => { onClose(); onPick(o.value); }}><span><b>{o.label}</b></span></button>)}
+      {children}
     </div>, document.body);
 }
 
@@ -188,6 +199,14 @@ const turning = (spin: string[]) => spin.map((d) => ({ d: `path("${d}")` }));
  */
 export function Globe({ color, working, selected }: { color: number; working: boolean; selected: boolean }) {
   const { light, dark } = globeColor(color);
+  const globe = useRef<SVGSVGElement>(null);
+  const old = useRef(color);
+  useLayoutEffect(() => {
+    const shade = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    // The one you're in is white, whatever its color.
+    if (old.current !== color && !selected && !stillness.matches) globe.current!.animate({ stroke: [globeColor(old.current)[shade], globeColor(color)[shade]] }, { duration: 260, easing: 'ease-out' });
+    old.current = color;
+  }, [color]);
   const far = useRef<SVGPathElement>(null);
   const near = useRef<SVGPathElement>(null);
   useEffect(() => {
@@ -204,7 +223,7 @@ export function Globe({ color, working, selected }: { color: number; working: bo
     for (const [path, { spin }] of [[far, FAR], [near, NEAR]] as const) path.current!.animate(turning([...spin, ...spin.slice(1), ...spin.slice(1)]), { duration: 700, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' });
   }, [selected]);
   return (
-    <svg className={`globe ${working ? 'working' : ''}`} width={36} height={36} viewBox="0 0 40 40" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} aria-hidden="true">
+    <svg ref={globe} className={`globe ${working ? 'working' : ''}`} width={36} height={36} viewBox="0 0 40 40" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} aria-hidden="true">
       <g className="far"><path d={FAR.parallels} /><path ref={far} d={FAR.spin[0]} /></g>
       <path d={NEAR.parallels} /><path ref={near} d={NEAR.spin[0]} />
       <circle cx={20} cy={20} r={17.6} />

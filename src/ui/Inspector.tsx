@@ -36,6 +36,12 @@ function dragging(e: PointerEvent, move: (dx: number, dy: number) => void): void
   el.addEventListener('lostpointercapture', stop);
 }
 
+/** The sizes you've dragged them to. They're kept here because the panels come and go as you move between conversations. */
+const sizes: { chosen: number | null; share: Record<Panel, number> } = {
+  chosen: null,
+  share: { changes: 5, terminal: 4, preview: 6 }, // Whole numbers, because a panel on its own with a share below 1 wouldn't fill the height.
+};
+
 /**
  * The right-hand side: any mix of changes, terminal and preview. The panels are
  * always siblings and only their grid placement changes, so rearranging never
@@ -43,9 +49,9 @@ function dragging(e: PointerEvent, move: (dx: number, dy: number) => void): void
  */
 export function Inspector({ id, panels, leaving }: { id: string; panels: Panel[]; leaving: State['leaving'] }) {
   const windowWidth = useWindowWidth();
-  const [chosen, setChosen] = useState<number | null>(null);
-  // Whole numbers, because a panel on its own with a share below 1 wouldn't fill the height.
-  const [share, setShare] = useState<Record<Panel, number>>({ changes: 5, terminal: 4, preview: 6 });
+  const [chosen, setChosen] = useState(sizes.chosen);
+  const [share, setShare] = useState(sizes.share);
+  useEffect(() => { Object.assign(sizes, { chosen, share }); }, [chosen, share]);
   const box = useRef<HTMLElement>(null);
 
   const roomy = windowWidth - 292 - 460;

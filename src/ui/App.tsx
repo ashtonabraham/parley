@@ -5,7 +5,7 @@ import { Inspector, NAMES } from './Inspector.tsx';
 import { NewButton, Sidebar } from './Sidebar.tsx';
 import { present } from './slide.ts';
 import { setTheme } from './theme.ts';
-import { attempt, engine, getState, listed, newConversation, PANELS, select, shell, start, toggleAll, togglePanel, toggleSidebar, useStore, type Panel } from './store.ts';
+import { attempt, engine, getState, listed, newConversation, PANELS, panelsOf, select, shell, start, toggleAll, togglePanel, toggleSidebar, useStore, type Panel } from './store.ts';
 import { Thread } from './Thread.tsx';
 
 function run(command: string): boolean {
@@ -17,6 +17,7 @@ function run(command: string): boolean {
   else if (command === 'new') document.querySelector<HTMLButtonElement>('.sidebar-top .icon-btn')?.click();
   else if (command === 'find') document.querySelector<HTMLButtonElement>('.search button')?.click();
   else if (command === 'attach') { const picker = document.querySelector<HTMLInputElement>('.composer input[type=file]'); if (!picker) return false; picker.click(); }
+  else if (command === 'dictate') { const mic = document.querySelector<HTMLButtonElement>('.voice-done') ?? document.querySelector<HTMLButtonElement>('.mic'); if (!mic) return false; mic.click(); }
   else if (command === 'sidebar') toggleSidebar();
   else if (command === 'match') void attempt(setTheme('system'));
   else if (command === 'stop') { if (selected) void attempt(engine.stop(selected)); }
@@ -54,7 +55,7 @@ export function App() {
   const health = useStore((s) => s.health);
   const selected = useStore((s) => s.selected);
   const conversation = useStore((s) => s.conversations.find((c) => c.id === s.selected));
-  const panels = useStore((s) => s.panels);
+  const panels = useStore(panelsOf);
   const sidebar = useStore((s) => s.sidebar);
   const leaving = useStore((s) => s.leaving);
   const changes = useStore((s) => (s.selected ? s.changes[s.selected] : undefined));
@@ -99,7 +100,7 @@ export function App() {
           {conversation && (
             <>
               <div className="who"><Title key={conversation.id} id={conversation.id} title={conversation.title} /><p title={conversation.cwd}>{projectName(conversation.cwd)}{changes?.branch ? ` on ${changes.branch}` : ''}</p></div>
-              <div className="panels" role="group" aria-label="Panels">
+              <div className="panels" key={conversation.id} role="group" aria-label="Panels">
                 {PANELS.map((p, i) => (
                   <button key={p} type="button" aria-pressed={panels.includes(p)} aria-label={p === 'changes' && files ? `Changes, ${files} ${files === 1 ? 'file' : 'files'}` : NAMES[p]} title={`${NAMES[p]} (⌘${i + 1})`} onClick={() => togglePanel(p)}>
                     <Icon name={p} /><span>{NAMES[p]}</span>

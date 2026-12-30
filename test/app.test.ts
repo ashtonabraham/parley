@@ -1,7 +1,7 @@
 // The actual desktop app: Electron, its bridge and the native terminal.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,7 @@ let page: Page;
 let env: Record<string, string>;
 const copy = tempDir('app');
 const data = tempDir('userdata');
-const args = [copy, '--no-sandbox', '--mute-audio', `--user-data-dir=${data}`];
+const args = [copy, '--no-sandbox', '--mute-audio', '--use-fake-device-for-media-stream', `--user-data-dir=${data}`];
 
 before(async () => {
   if (skip) return;
@@ -60,6 +60,24 @@ test('you can type in the terminal straight away, and after clicking elsewhere a
   await page.locator('.xterm').click();
   await page.keyboard.type('echo second-$((40+3))\n');
   await page.locator('.xterm-rows').getByText('second-43', { exact: true }).waitFor();
+});
+
+test('dictation: Parley may use the microphone, and nothing else may, and what you say ends up in the message', { skip: skip || ((process.platform !== 'darwin' || process.arch !== 'arm64') && 'Only for Macs with Apple silicon') }, async () => {
+  // Electron makes the sound by itself (see args), and macOS's own question is answered here. The speech model is pretend, but the rest is real.
+  await app.evaluate(({ systemPreferences }) => { systemPreferences.getMediaAccessStatus = () => 'not-determined'; systemPreferences.askForMediaAccess = async (kind) => kind === 'microphone'; });
+  const { WHISPER } = await import('../src/main/speech.ts');
+  for (const { name } of WHISPER.files) { const to = path.join(data, 'speech/whisper-small', name); mkdirSync(path.dirname(to), { recursive: true }); writeFileSync(to, ''); }
+  writeFileSync(path.join(copy, 'dist/listener.cjs'), `process.on('disconnect', () => process.exit()); process.on('message', ({ id, audio, language }) => process.send({ id, text: [audio.constructor.name, audio.length > 8000, audio.some((x) => x !== 0), language.length].join(' ') })); process.send({ ready: true });`);
+  await page.getByRole('button', { name: 'Dictate' }).click();
+  await page.locator('.voice[data-stage=listening]').waitFor();
+  await page.locator('.voice').getByText('0:02').waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#composer')!.value !== '');
+  assert.equal(await page.locator('#composer').inputValue(), 'Float32Array true true 2');
+  await page.locator('#composer').fill('');
+  assert.equal(await page.evaluate(() => navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'allowed', (err: Error) => err.name)), 'NotAllowedError', 'no camera');
+  assert.equal(await page.evaluate(() => navigator.mediaDevices.getUserMedia({ video: true, audio: true }).then(() => 'allowed', (err: Error) => err.name)), 'NotAllowedError', 'not even with the microphone');
+  assert.equal(await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.flatMap((i) => i.submenu?.items ?? []).find((i) => i.label === 'Dictate')?.accelerator), 'Cmd+D');
 });
 
 test('a second terminal can use the other shell, next to the first', { skip }, async () => {
@@ -135,7 +153,14 @@ test('one click switches light and dark, it reaches the terminal, and is remembe
   const saved = tempDir('userdata');
   writeFileSync(path.join(saved, 'settings.json'), JSON.stringify({ theme }));
   const next = await launcher!.launch({ executablePath: electron!, args: [copy, '--no-sandbox', '--mute-audio', `--user-data-dir=${saved}`], env, colorScheme: null });
-  try { assert.equal(await isDark(await next.firstWindow()), theme === 'dark'); } finally { await next.close(); }
+  const running = next.process();
+  try {
+    assert.equal(await isDark(await next.firstWindow()), theme === 'dark');
+    // And one Control-C quits it.
+    const closed = next.waitForEvent('close', { timeout: 8000 });
+    running.kill('SIGTERM');
+    await closed;
+  } finally { running.kill('SIGKILL'); }
 });
 
 test('light and dark fade into each other, and the sidebar is solid while the Mac changes what is behind it', { skip }, async () => {

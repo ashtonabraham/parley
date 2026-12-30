@@ -33,6 +33,30 @@ before(async () => {
   page = await browser.newPage({ viewport: { width: 1320, height: 840 }, deviceScaleFactor: shots ? 2 : 1 });
   page.on('pageerror', (e) => problems.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+  // As on a Mac, except that the microphone is a sound made here, and what it says is decided by the test.
+  await page.addInitScript(() => {
+    if (window !== top) return; // Not in a preview.
+    let bridge: Window['parley'];
+    const voice = { allowed: true, loud: true, progress: null as number | null, tracks: [] as MediaStreamTrack[], heard: [] as number[], write: async () => '' };
+    Object.assign(window, { voice });
+    navigator.mediaDevices.getUserMedia = async () => {
+      const sound = new AudioContext(), tone = sound.createOscillator(), beat = sound.createOscillator(), volume = sound.createGain(), out = sound.createMediaStreamDestination();
+      const size = sound.createGain();
+      size.gain.value = volume.gain.value = voice.loud ? 0.15 : 0; // On and off, three times a second.
+      beat.type = 'square';
+      beat.frequency.value = 3;
+      beat.connect(size).connect(volume.gain);
+      tone.connect(volume).connect(out);
+      tone.start();
+      beat.start();
+      voice.tracks.push(...out.stream.getTracks());
+      return out.stream;
+    };
+    Object.defineProperty(window, 'parley', { get: () => bridge, set: (made) => {
+      bridge = made;
+      Object.assign(made.shell, { canDictate: true, allowMicrophone: async () => voice.allowed, readySpeech: async () => {}, speechProgress: async () => voice.progress, writeDown: async (audio: Float32Array) => { voice.heard.push(audio.length / 16000); return voice.write(); } });
+    } });
+  });
   await page.goto(app.url);
 });
 // A failure on GitHub's machine may not happen on yours, so say what was there to see. Then tidy up, so one failure doesn't cause the next.
@@ -563,11 +587,13 @@ test('conversations can be found, renamed and deleted; history survives a reload
   await page.getByRole('textbox', { name: 'Name' }).fill('From the top');
   await page.keyboard.press('Enter');
   await page.locator('.row', { hasText: 'From the top' }).hover();
+  const dots = await page.getByRole('button', { name: 'Options for From the top' }).evaluate((e) => { const { width, height } = e.querySelector('path')!.getBBox(); return { width, height }; });
+  assert.ok(dots.height > 9 && dots.width < 1, 'the dots are one above the other');
   await page.getByRole('button', { name: 'Options for From the top' }).click();
   // The question appears inside the conversation's own box, and nothing around it moves.
   const boxes = () => page.locator('.row, .row .globe').evaluateAll((all) => all.map((e) => { const { x, y, width, height } = e.getBoundingClientRect(); return [x, y, width, height]; }));
   const before = await boxes();
-  await page.getByRole('menuitem', { name: 'Delete…' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
   const asking = page.getByRole('group', { name: 'Delete From the top?' });
   assert.match(await asking.innerText(), /Are you sure you want to delete\?\s+Your project files stay as they are\.\s+Keep\s+Delete/);
   assert.deepEqual(await boxes(), before);
@@ -578,14 +604,14 @@ test('conversations can be found, renamed and deleted; history survives a reload
   await asking.waitFor({ state: 'detached' });
   assert.ok(await page.locator('.row', { hasText: 'From the top' }).locator('.row-main').evaluate((e) => e === document.activeElement));
   await page.getByRole('button', { name: 'Options for From the top' }).click();
-  await page.getByRole('menuitem', { name: 'Delete…' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
   await asking.getByRole('button', { name: 'Keep' }).click();
   // Clicking another conversation puts it back, and so does clicking the one you're already in.
   for (const from of ['From the top', 'other']) {
     const other = page.locator('.row').filter({ hasNotText: 'From the top' });
     await (from === 'other' ? other : page.locator('.row', { hasText: from })).locator('.row-main').click();
     await page.locator('.row', { hasText: 'From the top' }).click({ button: 'right' });
-    await page.getByRole('menuitem', { name: 'Delete…' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
     await asking.waitFor();
     await other.locator('.row-main').click();
     await asking.waitFor({ state: 'detached' });
@@ -594,7 +620,7 @@ test('conversations can be found, renamed and deleted; history survives a reload
   }
   await page.locator('.row', { hasText: 'From the top' }).locator('.row-main').click();
   await page.locator('.row', { hasText: 'From the top' }).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Delete…' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.locator('.row', { hasText: 'From the top' }).waitFor({ state: 'detached' });
 });
@@ -701,7 +727,7 @@ test('a click counts even if the menu is still growing when you press', { skip }
   await page.keyboard.press('Escape');
 
   await page.locator('.row-main').first().click({ button: 'right', position: { x: 120, y: 30 } });
-  await early(page.getByRole('menuitem', { name: 'Delete…' }));
+  await early(page.getByRole('menuitem', { name: 'Delete' }));
   await page.getByRole('button', { name: 'Keep' }).click({ timeout: 2000 });
 });
 
@@ -771,7 +797,7 @@ test('a new conversation slides in from the top and pushes the others down, and 
   await page.setViewportSize({ width: 1320, height: 840 });
 });
 
-test('the message box: its colored border opens from the middle, and the send button fades to color', { skip }, async () => {
+test('the message box: its glowing border opens from the middle, and the send button fades to color', { skip }, async () => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const border = await page.locator('.field').evaluate((field) => {
     const input = field.querySelector('textarea')!;
@@ -788,10 +814,11 @@ test('the message box: its colored border opens from the middle, and the send bu
     going.finish();
     return { closed, partly, open: shape() };
   });
-  assert.equal(border.closed, 'inset(0px 50%)');
-  const side = Number(/^inset\(0px ([\d.]+)%\)$/.exec(border.partly)?.[1]);
+  assert.equal(border.closed, 'inset(-24px 50%)');
+  const side = Number(/^inset\(-24px calc\(([\d.]+)% - [\d.]+px\)\)$/.exec(border.partly)?.[1]);
   assert.ok(side > 5 && side < 48, `partway there, the same on both sides: ${border.partly}`);
-  assert.match(border.open, /^inset\(0(px|%)?( 0%)?\)$/);
+  assert.match(border.open, /^inset\(-24px( calc\(0% - 24px\))?\)$/, 'and all of the glow shows');
+  assert.equal(await page.locator('.field').evaluate((e) => getComputedStyle(e, '::after').borderTopWidth), '2px');
 
   const send = page.getByRole('button', { name: 'Send', exact: true });
   await send.evaluate((e) => { const faded: string[] = []; Object.assign(window, { faded }); e.addEventListener('transitionrun', (t) => faded.push(t.propertyName)); });
@@ -804,6 +831,278 @@ test('the message box: its colored border opens from the middle, and the send bu
   await page.getByRole('textbox', { name: 'Message' }).fill('');
   await page.waitForFunction(() => (window as unknown as { faded: string[] }).faded.filter((p) => p === 'background-color').length > 1);
   assert.equal(await color(), grey);
+});
+
+interface PretendVoice { allowed: boolean; loud: boolean; progress: number | null; tracks: MediaStreamTrack[]; heard: number[]; write: () => Promise<string> }
+/** What the pretend microphone and speech model do next. */
+const voice = (change: Partial<Omit<PretendVoice, 'write'>> & { says?: string; fails?: string; slowly?: boolean }) => page.evaluate(({ says, fails, slowly, ...rest }) => {
+  const v = (window as unknown as { voice: PretendVoice }).voice;
+  Object.assign(v, rest);
+  if (says !== undefined || fails) v.write = async () => { if (slowly) await new Promise((r) => { Object.assign(window, { finishWriting: r }); }); if (fails) throw new Error(fails); return says!; };
+}, change);
+const microphone = () => page.evaluate(() => { const v = (window as unknown as { voice: PretendVoice }).voice; return { on: v.tracks.some((t) => t.readyState === 'live'), heard: v.heard }; });
+const finishWriting = async () => { await page.waitForFunction(() => 'finishWriting' in window); await page.evaluate(() => { (window as unknown as { finishWriting: () => void }).finishWriting(); Reflect.deleteProperty(window, 'finishWriting'); }); };
+const listening = () => page.locator('.voice[data-stage=listening]').waitFor();
+
+test('dictation: you talk, press return, and what you said is where the cursor was', { skip }, async () => {
+  const box = page.locator('#composer'), bar = page.getByRole('group', { name: 'Dictation' });
+  await voice({ says: 'fix the save button', slowly: true });
+  await box.fill('Please  on the phone.');
+  await box.evaluate((e) => (e as HTMLTextAreaElement).setSelectionRange(7, 7));
+  await page.getByRole('button', { name: 'Dictate' }).click();
+  await listening();
+  assert.equal((await microphone()).on, true);
+  assert.equal(await box.isVisible(), false, 'the sound takes the place of the text');
+  assert.equal(await bar.getByRole('button', { name: 'Done' }).evaluate((e) => e === document.activeElement), true);
+  await bar.getByText('0:01').waitFor();
+  /** Whether any bar is at least half as tall as it can be. Silence is a row of dots. */
+  const drawn = () => page.evaluate(() => { const c = document.querySelector<HTMLCanvasElement>('.voice canvas')!, { data } = c.getContext('2d')!.getImageData(0, Math.floor(c.height / 4), c.width, 1); return data.some((x) => x > 0); });
+  for (let i = 0; i < 60 && !await drawn(); i++) await page.waitForTimeout(50);
+  assert.equal(await drawn(), true, 'the wave shows how loud you are');
+  const moved = await bar.locator('canvas').evaluate(async (e) => {
+    const c = e as HTMLCanvasElement, seen: string[] = [];
+    for (let i = 0; i < 31; i++) { await new Promise(requestAnimationFrame); seen.push(c.toDataURL()); }
+    return seen.filter((x, i) => i && x !== seen[i - 1]).length;
+  });
+  assert.ok(moved > 24, `the wave glides: it moved in ${moved} of 30 frames`);
+
+  await page.keyboard.press('Enter');
+  await bar.getByText('Writing it down').waitFor();
+  assert.equal((await microphone()).on, false, 'the microphone is off as soon as you’re done');
+  assert.equal(await drawn(), true, 'the wave stays while it’s written down');
+  await finishWriting();
+  await bar.waitFor({ state: 'detached' });
+  assert.equal(await box.inputValue(), 'Please fix the save button on the phone.');
+  await page.waitForFunction(() => document.activeElement?.id === 'composer');
+  assert.equal(await box.evaluate((e) => (e as HTMLTextAreaElement).selectionStart), 26);
+  const { heard } = await microphone();
+  assert.equal(heard.length, 1);
+  assert.ok(heard[0]! > 0.9 && heard[0]! < 10, `it got ${heard[0]} seconds of sound`);
+
+  // Control-D belongs to the Mac, which deletes the next letter with it. It mustn't turn on a microphone. The menu's ⌘D starts, and then finishes.
+  await page.keyboard.press('Control+d');
+  assert.equal(await bar.count(), 0);
+  const command = () => page.evaluate(() => { window.dispatchEvent(new CustomEvent('parley-command', { detail: 'dictate' })); });
+  await voice({ says: 'now' });
+  await box.fill('Do it');
+  await command();
+  await listening();
+  await bar.getByText('0:01').waitFor();
+  await command();
+  await bar.waitFor({ state: 'detached' });
+  assert.equal(await box.inputValue(), 'Do it now');
+  await box.fill('');
+});
+
+test('dictation: the microphone turns into the check mark, then a ring, and back into the microphone', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.locator('#composer').fill('');
+  await voice({ says: 'hello', slowly: true });
+  await page.evaluate(() => { document.querySelector<HTMLElement>('#composer')!.focus(); });
+  const [mic, done] = ['.field > .mic', '.voice-done'];
+  const shape = (button: string) => page.locator(`${button} path`).evaluate((e) => getComputedStyle(e).getPropertyValue('d'));
+  /** What the button that's there now looks like halfway, and once it's done. `starts` is how far from its place it began. */
+  const bend = (button: string) => page.evaluate(async (button) => {
+    let path: Element | null = null;
+    for (let i = 0; i < 300 && !path?.getAnimations().length; i++) { await new Promise(requestAnimationFrame); path = document.querySelector(`${button} path`); }
+    const e = path!.closest('button')!, bends = path!.getAnimations(), slides = e.getAnimations().filter((a) => !(a instanceof CSSTransition));
+    for (const a of [...bends, ...slides]) { a.pause(); a.currentTime = 0; }
+    const place = () => e.getBoundingClientRect().left, first = place();
+    for (const a of bends) a.currentTime = 210;
+    const halfway = getComputedStyle(path!).getPropertyValue('d');
+    for (const a of [...bends, ...slides]) a.finish();
+    return { halfway, to: getComputedStyle(path!).getPropertyValue('d'), first, last: place() };
+  }, button);
+  const still = () => page.waitForFunction((mic) => !document.querySelector(mic)!.getAnimations({ subtree: true }).length, mic);
+  await still();
+  const [from, at] = [await shape(mic), (await page.locator(mic).boundingBox())!.x];
+
+  await page.locator(mic).click();
+  const check = await bend(done);
+  await listening();
+  await page.locator('.voice').getByText('0:01').waitFor();
+  await page.keyboard.press('Enter');
+  const ring = await bend(done);
+  await finishWriting();
+  const again = await bend(mic);
+  assert.equal(await page.locator('#composer').inputValue(), 'hello');
+
+  const all = [from, check.halfway, check.to, ring.halfway, ring.to, again.halfway];
+  assert.equal(new Set(all).size, all.length, 'each bends into the next');
+  assert.equal(new Set(all.map((d) => d.match(/[ML]/g)!.join(''))).size, 1);
+  assert.equal(again.to, from, 'and it ends up as the microphone it was');
+  assert.ok(check.last > at + 20, 'the check mark is where Send was');
+  assert.ok(Math.abs(check.first - at) < 1, 'it sets off from where the microphone was');
+  assert.ok(Math.abs(again.first - check.last) < 1 && Math.abs(again.last - at) < 1, 'and goes back there');
+
+  // With Reduce Motion, one simply takes the other's place.
+  await still();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator(mic).click();
+  await listening();
+  assert.equal(await page.locator(done).evaluate((e) => e.getAnimations({ subtree: true }).length), 0);
+  assert.equal(await shape(done), check.to);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator(mic).evaluate((e) => e.getAnimations({ subtree: true }).length), 0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.locator('#composer').fill('');
+});
+
+test('dictation: cancelling, hearing nothing, being refused and trying again', { skip }, async () => {
+  const box = page.locator('#composer'), bar = page.getByRole('group', { name: 'Dictation' }), start = page.getByRole('button', { name: 'Dictate' });
+  await voice({ says: 'never mind', slowly: true });
+  await box.fill('Keep this');
+  await start.click();
+  await listening();
+  await page.keyboard.press('Escape');
+  await bar.waitFor({ state: 'detached' });
+  assert.equal((await microphone()).on, false);
+
+  // Cancelled while it's being written down, it doesn't turn up later.
+  await start.click();
+  await listening();
+  await bar.getByText('0:01').waitFor();
+  await page.keyboard.press('Enter');
+  await bar.getByText('Writing it down').waitFor();
+  await bar.getByRole('button', { name: 'Cancel' }).click();
+  await finishWriting();
+  await page.waitForTimeout(100);
+  assert.equal(await box.inputValue(), 'Keep this');
+
+  const before = (await microphone()).heard.length;
+  await voice({ loud: false });
+  await start.click();
+  await listening();
+  await bar.getByText('0:01').waitFor();
+  await page.keyboard.press('Enter');
+  await page.getByText('Didn’t hear anything.').waitFor();
+  assert.equal((await microphone()).heard.length, before, 'the model isn’t asked about silence');
+
+  await voice({ loud: true, allowed: false });
+  await start.click();
+  await page.getByText('Parley can’t hear you without the microphone. To be asked again, click it once more.').waitFor();
+  await bar.waitFor({ state: 'detached' });
+
+  // The first time, it says what it's waiting for. If that fails, what you said is still there.
+  await voice({ allowed: true, progress: 0.42, fails: 'Couldn’t download the speech model: the connection stalled.' });
+  await start.click();
+  await bar.getByText('First time only: getting the speech model, 42%').waitFor();
+  await bar.getByText('0:01').waitFor();
+  await page.keyboard.press('Enter');
+  await page.getByText('the connection stalled').waitFor();
+  await voice({ progress: null, says: 'please' });
+  await bar.getByRole('button', { name: 'Try again' }).click();
+  await bar.waitFor({ state: 'detached' });
+  assert.equal(await box.inputValue(), 'Keep this please');
+  assert.equal((await microphone()).on, false);
+  await box.fill('');
+});
+
+test('dictation: going to another conversation stops listening, and your words go to the one you were in', { skip }, async () => {
+  const rows = page.locator('.row-main'), box = page.locator('#composer');
+  assert.ok(await rows.count() > 1);
+  await rows.nth(0).click();
+  await voice({ says: 'for the first one' });
+  await page.getByRole('button', { name: 'Dictate' }).click();
+  await listening();
+  await page.locator('.voice').getByText('0:01').waitFor();
+  await rows.nth(1).click();
+  await page.locator('.voice').waitFor({ state: 'detached' });
+  await page.waitForFunction(() => (window as unknown as { voice: PretendVoice }).voice.tracks.every((t) => t.readyState === 'ended'));
+  assert.equal(await box.inputValue(), '');
+  await rows.nth(0).click();
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#composer')!.value === 'for the first one');
+  await box.fill('');
+});
+
+test('choosing what Claude may do turns one icon into the other, and the effort and model buttons have a little fun', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const button = page.getByRole('button', { name: 'How much Claude can do without asking' });
+  const was = await button.innerText();
+  const icons: { from: string; halfway: string; to: string; turns: number }[] = [];
+  for (const name of ['Edit freely', 'Plan only', 'Ask first', was]) {
+    if (await button.innerText() === name) continue;
+    await button.click();
+    icons.push(await page.getByRole('menuitemradio', { name }).evaluate(async (item, name) => {
+      const path = document.querySelector('.trust-icon path')!, shape = () => getComputedStyle(path).getPropertyValue('d');
+      const from = shape();
+      (item as HTMLElement).click();
+      while (!document.querySelector('.composer-foot .chip')!.textContent!.includes(name)) await new Promise(requestAnimationFrame);
+      shape();
+      const [bend, turn] = [path.getAnimations(), path.closest('svg')!.getAnimations()];
+      for (const a of bend) { a.pause(); a.currentTime = 210; }
+      const halfway = shape();
+      for (const a of [...bend, ...turn]) a.finish();
+      return { from, halfway, to: shape(), turns: turn.length };
+    }, name));
+  }
+  assert.ok(icons.length >= 3);
+  for (const { from, halfway, to, turns } of icons) {
+    assert.equal(new Set([from, halfway, to]).size, 3, 'it bends from one to the other');
+    assert.equal(new Set([from, halfway, to].map((d) => d.match(/[ML]/g)!.join(''))).size, 1);
+    assert.equal(turns, 1);
+  }
+
+  // Point at one and it pops up beside the words, does its thing, and stands still. The button only grows to the left.
+  await page.mouse.move(600, 300);
+  for (const [name, joke, wide, times] of [['Effort', '.arm', 14, [1]], ['Model', '.robot', 18, [1, 1]]] as const) {
+    const chip = page.locator('.composer').getByRole('button', { name });
+    if (!await chip.count()) continue;
+    const right = async () => { const box = (await chip.boundingBox())!; return Math.round(box.x + box.width); };
+    const before = await right();
+    assert.equal(await chip.locator(joke).evaluate((e) => (e as HTMLElement).offsetWidth), 0);
+    await chip.hover();
+    await page.waitForFunction(([s, wide]) => document.querySelector<HTMLElement>(s)!.offsetWidth === wide, [joke, wide] as const);
+    const moves = await chip.locator(joke).evaluate((e) => { const all = e.getAnimations({ subtree: true }).filter((a) => a instanceof CSSAnimation); for (const a of all) a.finish(); return all.map((a) => a.effect!.getTiming().iterations); });
+    assert.deepEqual(moves, times);
+    assert.equal(await right(), before);
+    await page.mouse.move(600, 300);
+    await page.waitForFunction((s) => document.querySelector<HTMLElement>(s)!.offsetWidth === 0, joke);
+  }
+
+  // The arm curls twice in one steady motion, without stopping or jumping, and is never closed off at the shoulder.
+  await page.locator('.composer').getByRole('button', { name: 'Effort' }).hover();
+  await page.waitForFunction(() => document.querySelector('.arm path')!.getAnimations().some((a) => a instanceof CSSAnimation));
+  const flex = await page.locator('.arm path').evaluate((e) => {
+    const flexing = e.getAnimations().find((a) => a instanceof CSSAnimation)!, all: string[] = [];
+    flexing.pause();
+    for (let t = 400; t < 2200; t += 20) { flexing.currentTime = t; all.push(getComputedStyle(e).getPropertyValue('d')); }
+    flexing.finish();
+    return [...all, getComputedStyle(e).getPropertyValue('d')];
+  });
+  assert.ok(flex.every((d) => (d.match(/M/g) ?? []).length === 1 && !/z/i.test(d)), 'one open line');
+  const spots = flex.map((d) => { const n = d.match(/-?[\d.]+(e-?\d+)?/g)!.map(Number); return Array.from({ length: n.length / 2 }, (_, i) => [n[2 * i]!, n[2 * i + 1]!] as const); });
+  const [top, under] = [spots[0]![0]!, spots[0]!.at(-1)!];
+  assert.ok(Math.hypot(top[0] - under[0], top[1] - under[1]) > 5, 'with its two ends apart');
+  const fist = spots.map((all) => Math.min(...all.map(([x]) => x)));
+  const steps = fist.slice(1).map((x, i) => x - fist[i]!), ways = steps.filter((s) => Math.abs(s) > 0.02).map(Math.sign);
+  assert.equal(ways.filter((w, i) => i && w !== ways[i - 1]).length, 2, 'curl, relax, curl');
+  assert.ok(Math.max(...steps.slice(1).map((s, i) => Math.abs(s - steps[i]!))) < 0.2, 'no sudden change of speed');
+  await page.mouse.move(600, 300);
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.arm')!).display === 'none');
+  // Leave halfway through, and it carries on from there while it fades.
+  await page.locator('.composer').getByRole('button', { name: 'Effort' }).hover();
+  const halfway = await page.waitForFunction(() => {
+    const e = document.querySelector('.arm path')!, flexing = e.getAnimations()[0];
+    if (!flexing) return false;
+    flexing.pause();
+    flexing.currentTime = 1300;
+    return getComputedStyle(e).getPropertyValue('d');
+  });
+  const fading = page.evaluate(async () => {
+    const arm = document.querySelector<HTMLElement>('.arm')!, seen = new Set<string>();
+    while (arm.closest('.chip')!.matches(':hover')) await new Promise(requestAnimationFrame);
+    while (getComputedStyle(arm).display !== 'none') { seen.add(getComputedStyle(arm.querySelector('path')!).getPropertyValue('d')); await new Promise(requestAnimationFrame); }
+    return [...seen];
+  });
+  await page.mouse.move(600, 300);
+  assert.deepEqual(await fading, [await halfway.jsonValue()]);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('.composer').getByRole('button', { name: 'Model' }).hover();
+  assert.equal(await page.locator('.robot').isVisible(), false);
+  await page.mouse.move(600, 300);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
 test('the colored box glides to the conversation you choose, quicker the further it goes, and its globe spins once', { skip }, async () => {
@@ -883,16 +1182,20 @@ test('the first panel comes in from the side and the next from the bottom, every
   for (let open = await page.locator('.panels [aria-pressed=true]').count(); open; open = await page.locator('.panels [aria-pressed=true]').count()) { await page.locator('.panels [aria-pressed=true]').first().click(); await page.waitForTimeout(500); }
   for (const row of await page.locator('.row-main').all()) { await row.click(); if (await page.locator('.mine').count()) break; }
   await page.waitForFunction(() => document.querySelector('.theirs .bubble') && !document.querySelector('.gliding'));
-  const parts = { panel: '[data-panel=terminal]', terminal: '.xterm', mine: '.mine', theirs: '.theirs .bubble', send: '.send' };
+  const parts = { panel: '[data-panel=terminal]', terminal: '.xterm', mine: '.mine', theirs: '.theirs .bubble', send: '.send', icon: '.panels svg', name: '.panels span' };
   const widths = (seen: Awaited<ReturnType<typeof during>>, part: string) => new Set(seen.flatMap((s) => (s[part] ? [s[part].width] : [])));
 
   const opening = await during('Terminal', parts);
   assert.ok(steady(opening.map((s) => s.panel!.left), -1) && opening[0]!.panel!.left > 1200, 'it comes in from the side');
   assert.ok(opening.every((s) => s.panel!.top === 0), 'and straight across');
   assert.ok(steady(opening.map((s) => s.send!.right), -1), 'and the chat makes room');
+  // The names beside the icons tuck away in step with it. If they went all at once, the icons would jump back.
+  assert.ok(steady(opening.map((s) => s.icon!.left), -1) && steady(opening.map((s) => s.name!.width), -1), JSON.stringify(opening.map((s) => [s.icon!.left, s.name!.width])));
+  assert.equal(opening.at(-1)!.name!.width, 0);
   for (const part of ['panel', 'theirs', 'mine']) assert.equal(widths(opening, part).size, 1, `${part} is laid out once`);
   const closing = await during('Terminal', parts);
   assert.ok(steady(closing.flatMap((s) => (s.panel ? [s.panel.left] : [])), 1), 'it goes back out the same way');
+  assert.ok(steady(closing.map((s) => s.icon!.left), 1) && steady(closing.map((s) => s.name!.width), 1), 'and the names come back');
   for (const part of ['panel', 'terminal', 'theirs', 'mine']) assert.equal(widths(closing, part).size, 1, `${part} is laid out once`);
   assert.equal(await page.locator('.inspector, .fading').count(), 0, 'and nothing is left behind');
 
@@ -1081,6 +1384,119 @@ test('each project has its own globe color, and the list can show just one proje
   assert.equal((await rows()).length, all.length + 1);
   assert.equal(await filter.innerText(), 'All projects');
   assert.equal((await rows())[0]!.color, colors.get('deal-sniper'));
+});
+
+test('a project gets the color you choose, from the menu of any conversation in it', { skip }, async () => {
+  const colors = () => page.locator('.row').evaluateAll((all) => all.map((e) => `${e.querySelector('.row-project span')!.textContent} ${e.querySelector<SVGElement>('.globe')!.style.getPropertyValue('--light')}`));
+  const others = (all: string[]) => all.filter((c) => !c.startsWith('deal-sniper'));
+  const before = await colors();
+  await page.locator('.row', { hasText: 'deal-sniper' }).last().click({ button: 'right' });
+  const choices = page.getByRole('group', { name: 'Color for deal-sniper' }).getByRole('menuitemradio');
+  assert.equal(await choices.count(), 12);
+  assert.equal(await page.getByRole('menuitemradio', { name: 'used by recipe-box' }).count(), 1);
+  // It stays open, so you can try a few.
+  for (const [name, color] of [['Pink', '#ff1f7d'], ['Teal', '#00afa0']] as const) {
+    await page.getByRole('menuitemradio', { name }).click();
+    await page.waitForFunction((c) => [...document.querySelectorAll('.row')].filter((e) => e.textContent!.includes('deal-sniper')).every((e) => e.querySelector<SVGElement>('.globe')!.style.getPropertyValue('--light') === c), color);
+    assert.equal(await page.getByRole('menuitemradio', { checked: true }).getAttribute('aria-label'), name);
+  }
+  assert.deepEqual(others(await colors()), others(before));
+  // The arrow keys go along the colors, and up and down by line. The first press only shows where you are.
+  const at = () => page.evaluate(() => document.activeElement!.getAttribute('aria-label') ?? document.activeElement!.textContent);
+  const seen: (string | null)[] = [];
+  for (const key of ['ArrowRight', 'ArrowRight', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown']) { await page.keyboard.press(key); seen.push(await at()); }
+  assert.deepEqual([...seen.slice(0, 7), seen[9]], ['Teal', 'Sky blue', 'Red', 'Delete', 'Rename', 'Rename', 'Delete', 'Rename']);
+  await page.keyboard.press('Escape');
+  await page.getByRole('menu').waitFor({ state: 'detached' });
+});
+
+test('each conversation has its own panels, and finds them as it left them', { skip }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const open = () => page.locator('.panels [aria-pressed=true]:not([aria-label="Show all"])').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')!.split(',')[0]));
+  const settled = () => page.waitForFunction(() => document.querySelector<HTMLElement>('.app')!.dataset.sliding === undefined && !document.querySelector('.gliding'));
+  const [a, b] = await page.locator('.row').evaluateAll((all) => all.map((e) => (e as HTMLElement).dataset.id!)) as [string, string];
+  const row = (id: string) => page.locator(`.row[data-id="${id}"] .row-main`);
+  const go = async (id: string) => { await row(id).click(); await page.locator(`.row.selected[data-id="${id}"]`).waitFor(); await settled(); };
+  const toggle = async (name: string) => { await page.locator('.panels').getByRole('button', { name }).click(); await settled(); };
+  for (const id of [a, b]) { await go(id); for (const name of await open()) await toggle(name!); }
+
+  await go(a);
+  await toggle('Terminal');
+  await page.locator('.xterm-rows').getByText(/[$#]/).first().waitFor();
+  await page.locator('.xterm').click();
+  await page.keyboard.type('echo mine-$((40+2))\n');
+  await page.locator('.xterm-rows').getByText('mine-42').waitFor();
+  const edge = (await page.getByRole('separator', { name: 'Resize panels' }).boundingBox())!;
+  await page.mouse.move(edge.x + 5, 300); await page.mouse.down(); await page.mouse.move(edge.x - 55, 300, { steps: 3 }); await page.mouse.up();
+  const width = await page.locator('.inspector').evaluate((e) => (e as HTMLElement).offsetWidth);
+  assert.equal(width, 580);
+
+  // Going to another conversation, its panels are simply there or not. Nothing slides, and a slide that's still going is cut short.
+  const started: string[] = [];
+  const note = (r: { postData(): string | null; url(): string }) => { if (/term/.test(r.url() + (r.postData() ?? ''))) started.push(r.postData() ?? ''); };
+  page.on('request', note);
+  const looks = await page.evaluate(async ([a, b]) => {
+    const press = async (selector: string) => { document.querySelector<HTMLElement>(selector)!.click(); await new Promise(requestAnimationFrame); };
+    const look = () => ({
+      panels: document.querySelectorAll('[data-panel]').length, left: document.querySelectorAll('.fading').length, right: document.querySelector('main')!.getBoundingClientRect().right,
+      // Not counting the message box's border, which opens because the box takes the keyboard.
+      moving: document.getAnimations().filter((x) => (x as CSSTransition).transitionProperty !== 'clip-path' && (x.effect as KeyframeEffect).target!.closest('.inspector, .top, .paper, .composer-row')).length,
+    });
+    const row = (id: string) => `.row[data-id="${id}"] .row-main`;
+    const seen = [look()];
+    await press(row(b)); seen.push(look());
+    await press(row(a)); seen.push(look());
+    await press('[aria-label="Close Terminal"]');
+    const closing = look();
+    await press(row(b)); seen.push(look());
+    return { seen, closing };
+  }, [a, b] as const);
+  const [beside, none] = [{ panels: 1, left: 0, right: 1320 - width, moving: 0 }, { panels: 0, left: 0, right: 1320, moving: 0 }];
+  assert.deepEqual(looks.seen, [beside, none, beside, none]);
+  assert.ok(looks.closing.panels === 1 && looks.closing.moving > 0, 'though closing one yourself still slides');
+  await go(a);
+  assert.deepEqual(await open(), []);
+  await toggle('Terminal');
+
+  await go(b);
+  assert.deepEqual(await open(), []);
+  assert.equal(await page.locator('.inspector').count(), 0);
+  page.off('request', note);
+  assert.deepEqual(started.filter((r) => r.includes(b)), [], 'no terminal was started where none was opened');
+  await go(a);
+  assert.equal(await page.locator('.inspector').evaluate((e) => (e as HTMLElement).offsetWidth), width, 'as wide as you made it');
+  await go(b);
+  await toggle('Preview');
+  await toggle('Changes');
+  await go(a);
+  assert.deepEqual(await open(), ['Terminal']);
+  await page.locator('.xterm-rows').getByText('mine-42').waitFor();
+
+  // Still so after a restart, in the order you opened them.
+  await page.reload();
+  await go(b);
+  const tops = await page.locator('[data-panel]').evaluateAll((all) => all.map((e) => [(e as HTMLElement).dataset.panel, e.getBoundingClientRect().top] as const));
+  assert.deepEqual(tops.toSorted((x, y) => x[1] - y[1]).map(([p]) => p), ['preview', 'changes']);
+  await go(a);
+  assert.deepEqual(await open(), ['Terminal']);
+
+  // A new conversation starts with none. Deleting one that has some leaves the next as it was, and nothing behind.
+  await page.locator('.sidebar-top [aria-haspopup=menu]').click();
+  await page.getByRole('menuitem', { name: /recipe-box/ }).click();
+  await page.waitForFunction((n) => document.querySelector<HTMLElement>('.row.selected')?.dataset.id !== n, a);
+  await settled();
+  assert.deepEqual(await open(), []);
+  await toggle('Changes');
+  const fresh = (await page.locator('.row.selected').getAttribute('data-id'))!;
+  await page.locator(`.row[data-id="${fresh}"]`).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await row(fresh).waitFor({ state: 'detached' });
+  await settled();
+  const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('panels')!));
+  const now = (await page.locator('.row.selected').getAttribute('data-id'))!;
+  assert.deepEqual((await open()).toSorted(), ((kept[now] ?? []) as string[]).map((p) => p[0]!.toUpperCase() + p.slice(1)).toSorted());
+  assert.ok(!(fresh in kept) && a in kept);
 });
 
 test('nothing went wrong in the console along the way', { skip }, () => { assert.deepEqual(problems, []); });

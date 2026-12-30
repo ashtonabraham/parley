@@ -17,8 +17,13 @@ const bridge: Bridge = {
     capture: (rect) => call('capture', rect) as Promise<string | null>,
     pathForFile: (file) => webUtils.getPathForFile(file),
     setTheme: (theme) => call('set-theme', theme) as Promise<boolean>,
+    allowMicrophone: () => call('allow-microphone') as Promise<boolean>,
+    readySpeech: () => call('ready-speech') as Promise<void>,
+    speechProgress: () => call('speech-progress') as Promise<number | null>,
+    writeDown: (audio) => call('write-down', audio) as Promise<string>,
     canSetTheme: true,
     canCapture: true,
+    canDictate: process.platform === 'darwin' && process.arch === 'arm64', // What runs the speech model isn't made for Intel Macs.
   },
   onEvent(fn) {
     const listener = (_: unknown, e: EngineEvent) => fn(e);

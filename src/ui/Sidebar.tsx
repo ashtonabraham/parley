@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import type { Conversation } from '../shared/types.ts';
 import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, stillness, TRUST, type MenuOption } from './bits.tsx';
 import { playSnap, warmUp } from './snap.ts';
-import { globeColor } from './globe.ts';
+import { COLORS, globeColor } from './globe.ts';
 import { attempt, engine, listed, newConversation, select, setState, shell, useStore } from './store.ts';
 import { SunMoon } from './SunMoon.tsx';
 import { switchTheme, useDark } from './theme.ts';
@@ -16,6 +16,27 @@ export function NewButton({ children, className, label = 'New conversation' }: {
   return (
     <Menu label={label} className={className} options={[...recent, { value: '', label: 'Choose another folder…', lead: <span className="menu-icon"><Icon name="plus" /></span> }]}
       onPick={(cwd) => void newConversation(cwd || undefined)}>{children}</Menu>
+  );
+}
+
+const ProjectDot = ({ color }: { color: number }) => { const { light, dark } = globeColor(color); return <i className="project-dot" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} />; };
+
+/**
+ * Colors for a conversation's project. The menu stays open so you can try a few. The check moves to each one
+ * you pick, which matters because the globe of the conversation you're in is always white.
+ */
+function ProjectColors({ c }: { c: Conversation }) {
+  const conversations = useStore((s) => s.conversations);
+  const title = `Color for ${projectName(c.cwd)}`;
+  return (
+    <div className="colors" role="group" aria-label={title}>
+      <p title={c.cwd}>{title}</p>
+      {COLORS.map(({ name, place }) => {
+        const other = conversations.find((o) => o.cwd !== c.cwd && o.color === place);
+        const label = other ? `${name}, used by ${projectName(other.cwd)}` : name;
+        return <button key={name} type="button" role="menuitemradio" aria-checked={c.color === place} aria-label={label} title={label} onClick={() => void attempt(engine.setColor(c.id, place))}><ProjectDot color={place} /></button>;
+      })}
+    </div>
   );
 }
 
@@ -67,8 +88,8 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
       )}
       {!editing && !removing && <button type="button" className="row-more" aria-label={`Options for ${c.title}`} aria-haspopup="menu" aria-expanded={!!menu}
         onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 4 }); }}><Icon name="more" size={16} /></button>}
-      {menu && <ContextMenu at={menu} label={`Options for ${c.title}`} options={[{ value: 'rename', label: 'Rename' }, { value: 'delete', label: 'Delete…', danger: true }]}
-        onPick={(v) => (v === 'rename' ? setEditing(true) : setRemoving(true))} onClose={() => setMenu(null)} />}
+      {menu && <ContextMenu at={menu} label={`Options for ${c.title}`} options={[{ value: 'rename', label: 'Rename' }, { value: 'delete', label: 'Delete', danger: true }]}
+        onPick={(v) => (v === 'rename' ? setEditing(true) : setRemoving(true))} onClose={() => setMenu(null)}><ProjectColors c={c} /></ContextMenu>}
     </li>
   );
 }
@@ -169,8 +190,6 @@ function relist(ul: HTMLUListElement, change: () => void) {
     else row.animate({ transform: [`translateY(${Math.min(was - top(row), ul.clientHeight)}px)`, 'none'] }, { duration: 320, easing: GLIDE });
   }
 }
-
-const ProjectDot = ({ color }: { color: number }) => { const { light, dark } = globeColor(color); return <i className="project-dot" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} />; };
 
 /** Chooses one project to list. It's only there when there's more than one. */
 function ProjectFilter({ late, onPick }: { late: boolean; onPick: (project: string | null) => void }) {

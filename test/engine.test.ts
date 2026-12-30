@@ -183,6 +183,23 @@ test('a project has one color, no other has the same, and it is kept', { skip },
   assert.deepEqual(await colors(), joined, 'and those are saved too');
 });
 
+test('choosing a color changes the whole project and nothing else, and it is kept', { skip }, async () => {
+  const [one, two] = [tempDir('proj'), tempDir('proj')];
+  const mine = [await engine.create(one), await engine.create(two), await engine.create(one)];
+  const colors = async () => { const all = await engine.list(); return mine.map((c) => all.find((x) => x.id === c.id)!.color); };
+  const [, other] = await colors();
+  const order = (await engine.list()).map((c) => c.updatedAt);
+  await engine.setColor(mine[0]!.id, 0.75);
+  assert.deepEqual(await colors(), [0.75, other, 0.75]);
+  assert.deepEqual((await engine.list()).map((c) => c.updatedAt), order, 'and the list stays in the same order');
+  for (const wrong of [-1, 1, NaN, '0.5' as unknown as number]) await assert.rejects(engine.setColor(mine[0]!.id, wrong), /one of the colors/);
+  await engine.close();
+  engine = make();
+  await engine.load();
+  assert.deepEqual(await colors(), [0.75, other, 0.75]);
+  assert.equal((await engine.create(one)).color, 0.75, 'a new conversation there has it too');
+});
+
 test('if the agent has lost the session, it starts fresh and still answers', { skip }, async () => {
   const c = await engine.create(tempDir('proj'));
   await say(c.id, 'first');

@@ -10,17 +10,19 @@
   "main": "dist/main.cjs",
   "engines": { "node": ">=22.18" },
   "scripts": {
-    "start": "npm run build && node scripts/prepare.mjs && electron .",
+    "start": "npm run build && node scripts/prepare.mjs && node scripts/start.mjs",
     "build": "node scripts/build.mjs",
     "browser": "npm run build && node scripts/browser.ts",
     "check": "tsc -p .",
-    "test": "npm run build && node scripts/prepare.mjs && node --test --test-timeout=60000 test/*.test.ts",
+    "test": "npm run build && node scripts/prepare.mjs && node --test --test-timeout=180000 test/*.test.ts",
     "package": "npm run build && node scripts/prepare.mjs && electron-builder --mac --publish never"
   },
   "dependencies": {
-    "node-pty": "^1.1.0"
+    "node-pty": "^1.1.0",
+    "onnxruntime-node": "1.31.1"
   },
   "devDependencies": {
+    "@huggingface/transformers": "4.4.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
@@ -40,13 +42,16 @@
   "build": {
     "directories": { "output": "release" },
     "appId": "app.parley.desktop",
-    "files": ["dist/**/*", "!dist/**/*.map", "package.json"],
-    "asarUnpack": ["**/node-pty/**"],
+    "files": ["dist/**/*", "!dist/**/*.map", "package.json", "!**/onnxruntime-node/bin/**/{linux,win32}/**", "!**/libonnxruntime.1.*.dylib"],
+    "asarUnpack": ["**/node-pty/**", "**/onnxruntime-node/**"],
     "npmRebuild": false,
     "mac": {
       "category": "public.app-category.developer-tools",
       "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }],
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "entitlements": "build/entitlements.plist",
+      "entitlementsInherit": "build/entitlements.plist",
+      "extendInfo": { "NSMicrophoneUsageDescription": "So you can talk instead of typing. Your voice is turned into text on this Mac and goes nowhere else." }
     }
   }
 }

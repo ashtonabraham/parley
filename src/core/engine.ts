@@ -164,6 +164,12 @@ export class ParleyEngine implements Engine {
     this.changed(info);
   }
 
+  async setColor(id: string, color: number): Promise<void> {
+    const { cwd } = this.get(id).info;
+    if (!Number.isFinite(color) || color < 0 || color >= 1) throw new Error('That isn’t one of the colors.');
+    for (const { info } of this.threads.values()) if (info.cwd === cwd && info.color !== color) { info.color = color; this.changed(info); }
+  }
+
   async markRead(id: string): Promise<void> {
     const { info } = this.get(id);
     if (info.unread) { info.unread = false; this.changed(info); }

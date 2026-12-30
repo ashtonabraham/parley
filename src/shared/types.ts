@@ -145,6 +145,8 @@ export interface Engine {
   create(cwd: string): Promise<Conversation>;
   remove(id: string): Promise<void>;
   rename(id: string, title: string): Promise<void>;
+  /** Gives its whole project a color, so every conversation there. */
+  setColor(id: string, color: number): Promise<void>;
   markRead(id: string): Promise<void>;
   send(id: string, text: string, uploads: Upload[]): Promise<void>;
   stop(id: string): Promise<void>;
@@ -169,7 +171,7 @@ export interface Engine {
 }
 
 export const ENGINE_METHODS = [
-  'health', 'list', 'items', 'create', 'remove', 'rename', 'markRead', 'send', 'stop', 'answer',
+  'health', 'list', 'items', 'create', 'remove', 'rename', 'setColor', 'markRead', 'send', 'stop', 'answer',
   'setTrust', 'setModel', 'setEffort', 'agentInfo', 'findFiles', 'changes', 'startTracking', 'discard', 'commit',
   'termList', 'termNew', 'termOpen', 'termInput', 'termResize', 'termClose',
 ] as const satisfies readonly (keyof Engine)[];
@@ -188,8 +190,17 @@ export interface Shell {
   pathForFile(file: File): string;
   /** Says whether that makes it dark. */
   setTheme(theme: Theme): Promise<boolean>;
+  /** Asks for the microphone the first time. False if the answer was, or is still, no. */
+  allowMicrophone(): Promise<boolean>;
+  /** Get speech to text ready while you're talking. The first time, that means downloading its model. */
+  readySpeech(): Promise<void>;
+  /** How much of the model has arrived, from 0 to 1, or null when it isn't being downloaded. */
+  speechProgress(): Promise<number | null>;
+  /** Write down what was said. The sound is 16,000 numbers a second, and never leaves the Mac. */
+  writeDown(audio: Float32Array): Promise<string>;
   canSetTheme: boolean;
   canCapture: boolean;
+  canDictate: boolean;
 }
 
 export interface Bridge { engine: Engine; shell: Shell; onEvent(fn: (e: EngineEvent) => void): () => void }

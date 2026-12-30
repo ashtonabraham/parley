@@ -64,7 +64,7 @@ export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?:
     };
     window.parley = {
       engine: Object.fromEntries(${JSON.stringify(ENGINE_METHODS)}.map((m) => [m, (...args) => post(m, args)])),
-      shell: { pickFolder: (purpose) => post('pick', [purpose]), openExternal: async (u) => { window.open(u, '_blank', 'noopener'); }, capture: async () => null, pathForFile: () => '', setTheme: async () => false, canSetTheme: false, canCapture: false },
+      shell: { pickFolder: (purpose) => post('pick', [purpose]), openExternal: async (u) => { window.open(u, '_blank', 'noopener'); }, capture: async () => null, pathForFile: () => '', setTheme: async () => false, allowMicrophone: async () => false, readySpeech: async () => {}, speechProgress: async () => null, writeDown: async () => '', canDictate: false, canSetTheme: false, canCapture: false },
       onEvent(fn) { const s = new EventSource('/events?token=${token}'); s.onmessage = (e) => fn(JSON.parse(e.data)); return () => s.close(); },
     };`;
 

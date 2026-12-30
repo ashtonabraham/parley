@@ -38,6 +38,8 @@ const RING = [
   ['#f5222d', '#ff4b47'], ['#ff6a00', '#ff8126'], ['#f0a000', '#ffc928'], ['#6db800', '#a6e22e'], ['#00a63e', '#2ee06b'], ['#00afa0', '#1fe0c8'],
   ['#00a8e8', '#2ec4ff'], ['#1766ff', '#4a8cff'], ['#5b3df5', '#8168ff'], ['#9b30ff', '#b561ff'], ['#e01fd5', '#ff5cf0'], ['#ff1f7d', '#ff4592'],
 ] as const;
+/** The main colors, by name, to choose from. */
+export const COLORS = ['Red', 'Orange', 'Yellow', 'Lime', 'Green', 'Teal', 'Sky blue', 'Blue', 'Indigo', 'Purple', 'Magenta', 'Pink'].map((name, i) => ({ name, place: i / RING.length }));
 export function globeColor(place: number): { light: string; dark: string } {
   const at = place * RING.length;
   const [a, b] = [RING[Math.floor(at) % RING.length]!, RING[(Math.floor(at) + 1) % RING.length]!];
