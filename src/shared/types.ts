@@ -148,6 +148,8 @@ export interface Engine {
   /** Gives its whole project a color, so every conversation there. */
   setColor(id: string, color: number): Promise<void>;
   markRead(id: string): Promise<void>;
+  /** You look like you're about to say something here, so have Claude Code started by the time you do. */
+  getReady(id: string): Promise<void>;
   send(id: string, text: string, uploads: Upload[]): Promise<void>;
   stop(id: string): Promise<void>;
   answer(id: string, askId: string, decision: Decision): Promise<void>;
@@ -171,7 +173,7 @@ export interface Engine {
 }
 
 export const ENGINE_METHODS = [
-  'health', 'list', 'items', 'create', 'remove', 'rename', 'setColor', 'markRead', 'send', 'stop', 'answer',
+  'health', 'list', 'items', 'create', 'remove', 'rename', 'setColor', 'markRead', 'getReady', 'send', 'stop', 'answer',
   'setTrust', 'setModel', 'setEffort', 'agentInfo', 'findFiles', 'changes', 'startTracking', 'discard', 'commit',
   'termList', 'termNew', 'termOpen', 'termInput', 'termResize', 'termClose',
 ] as const satisfies readonly (keyof Engine)[];

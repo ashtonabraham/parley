@@ -1,8 +1,9 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentItem, AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
 import { FOLDER } from '../shared/types.ts';
 import { Icon, stillness, threadTime, TRUST } from './bits.tsx';
 import { Bubble, growing, isShowing, nowShowing, Picture, pull, Reply, since } from './Bubble.tsx';
+import { Card } from './Card.tsx';
 import { highlight, languageOf, Markdown } from './markdown.tsx';
 import { attempt, engine, runInTerminal, useStore } from './store.ts';
 
@@ -10,16 +11,19 @@ import { attempt, engine, runInTerminal, useStore } from './store.ts';
 
 type Block = { type: 'item'; item: Exclude<Item, ToolItem>; tail: boolean } | { type: 'work'; id: string; tools: ToolItem[] } | { type: 'time'; id: string; at: number };
 
+const settled = (b: Block): boolean => b.type === 'item' && b.item.kind === 'ask' && b.item.state !== 'pending';
+const NOBODY: ReadonlySet<string> = new Set();
+
 /** Fold runs of tool calls into one strip, add time breaks, and decide which bubbles get tails. */
-export function arrange(items: Item[]): Block[] {
+export function arrange(items: Item[], leaving = NOBODY): Block[] {
   const out: Block[] = [];
   let lastAt = 0;
   for (const item of items) {
-    // Once settled, a request is told by its tool step instead.
-    if (item.kind === 'ask' && item.state !== 'pending') continue;
+    // Once settled, a request is told by its tool step instead. It's only there until it has folded away.
+    if (item.kind === 'ask' && item.state !== 'pending') { if (leaving.has(item.id)) out.push({ type: 'item', item, tail: true }); continue; }
     if (item.at - lastAt > 20 * 60_000 && item.kind === 'user') out.push({ type: 'time', id: `time-${item.id}`, at: item.at });
     lastAt = item.at;
-    const prev = out.at(-1);
+    const prev = out.findLast((b) => !settled(b));
     if (item.kind === 'tool') {
       if (prev?.type === 'work') prev.tools.push(item); else out.push({ type: 'work', id: `work-${item.id}`, tools: [item] });
       continue;
@@ -115,10 +119,6 @@ function Edit({ item }: { item: AskItem }) {
   return <div className="diff ask-diff" tabIndex={0} aria-label="Proposed change">{lines(before, 'del')}{lines(after, 'add')}</div>;
 }
 
-function Card({ children, title }: { children: ReactNode; title: string }) {
-  return <section className="card" aria-label={title}>{children}</section>;
-}
-
 /** "No" with room to say what you want instead. */
 function Refuse({ id, askId, label = 'No' }: { id: string; askId: string; label?: string }) {
   const [open, setOpen] = useState(false);
@@ -133,10 +133,10 @@ function Refuse({ id, askId, label = 'No' }: { id: string; askId: string; label?
   );
 }
 
-function Ask({ id, item }: { id: string; item: AskItem }) {
+function Ask({ id, item, onGone }: { id: string; item: AskItem; onGone: (id: string) => void }) {
   const answer = (type: 'allow' | 'always') => void attempt(engine.answer(id, item.id, { type }));
   return (
-    <Card title={item.label}>
+    <Card conversation={id} title={item.label} answered={item.state !== 'pending'} onGone={() => onGone(item.id)}>
       <h3>{item.label}</h3>
       {item.detail && <pre className="ask-detail">{item.detail}</pre>}
       {item.edit && <Edit item={item} />}
@@ -151,7 +151,7 @@ function Ask({ id, item }: { id: string; item: AskItem }) {
 
 function Plan({ id, item }: { id: string; item: PlanItem }) {
   return (
-    <Card title="Plan">
+    <Card conversation={id} title="Plan">
       <Markdown text={item.plan || 'The plan is empty.'} />
       {item.state === 'pending' ? (
         <div className="actions">
@@ -166,14 +166,8 @@ function Plan({ id, item }: { id: string; item: PlanItem }) {
 function Questions({ id, item }: { id: string; item: QuestionItem }) {
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
-  if (item.state !== 'pending') {
-    return (
-      <>
-        <div className="theirs"><Bubble conversation={id} className="tail" says={item.id}>{item.questions.map((q) => <p key={q.question}>{q.question}</p>)}</Bubble></div>
-        {item.answers && <div className="mine" title={item.trust && `Sent with “${TRUST[item.trust].name}”`}><Bubble mine conversation={id} className="tail" says={item.id}>{Object.values(item.answers).join('\n')}</Bubble></div>}
-      </>
-    );
-  }
+  const answered = item.state !== 'pending';
+  const [open, setOpen] = useState(!answered); // Until it has folded away.
   const answerFor = (q: string) => [...(picked[q] ?? []), other[q]?.trim()].filter(Boolean).join(', ');
   const complete = item.questions.every((q) => answerFor(q.question));
   const send = (answers: Record<string, string>) => void attempt(engine.answer(id, item.id, { type: 'answers', answers }));
@@ -183,8 +177,8 @@ function Questions({ id, item }: { id: string; item: QuestionItem }) {
     const now = picked[q] ?? [];
     setPicked({ ...picked, [q]: multi ? (now.includes(label) ? now.filter((l) => l !== label) : [...now, label]) : [label] });
   };
-  return (
-    <Card title="Question">
+  return (<>
+    {open && <Card conversation={id} title="Question" answered={answered} onGone={() => setOpen(false)}>
       <form onSubmit={(e) => { e.preventDefault(); if (complete) send(Object.fromEntries(item.questions.map((q) => [q.question, answerFor(q.question)]))); }}>
         {item.questions.map((q) => (
           <fieldset key={q.question}>
@@ -197,14 +191,16 @@ function Questions({ id, item }: { id: string; item: QuestionItem }) {
         ))}
         {(!quick || complete) && <div className="actions"><button type="submit" className="btn primary" disabled={!complete}>Send answer{item.questions.length > 1 ? 's' : ''}</button></div>}
       </form>
-    </Card>
-  );
+    </Card>}
+    {answered && <div className="theirs"><Bubble conversation={id} className="tail" says={item.id}>{item.questions.map((q) => <p key={q.question}>{q.question}</p>)}</Bubble></div>}
+    {answered && item.answers && <div className="mine" title={item.trust && `Sent with “${TRUST[item.trust].name}”`}><Bubble mine conversation={id} className="tail" says={item.id}>{Object.values(item.answers).join('\n')}</Bubble></div>}
+  </>);
 }
 
-function View({ id, item, tail }: { id: string; item: Exclude<Item, ToolItem | AgentItem>; tail: boolean }) {
+function View({ id, item, tail, onGone }: { id: string; item: Exclude<Item, ToolItem | AgentItem>; tail: boolean; onGone: (id: string) => void }) {
   switch (item.kind) {
     case 'user': return <Sent id={id} item={item} tail={tail} />;
-    case 'ask': return <Ask id={id} item={item} />;
+    case 'ask': return <Ask id={id} item={item} onGone={onGone} />;
     case 'plan': return <Plan id={id} item={item} />;
     case 'question': return <Questions id={id} item={item} />;
     case 'note': return (
@@ -221,7 +217,10 @@ const NONE: Item[] = [];
 
 export function Thread({ conversation: c }: { conversation: Conversation }) {
   const items = useStore((s) => s.items[c.id]) ?? NONE;
-  const blocks = useMemo(() => arrange(items), [items]);
+  /** The requests that were up when you last looked. Once answered, each stays until it has folded away. */
+  const [up, setUp] = useState(NOBODY);
+  const gone = useCallback((ask: string) => { setUp((was) => new Set([...was].filter((x) => x !== ask))); }, []);
+  const blocks = useMemo(() => arrange(items, up), [items, up]);
   const asking = useMemo(() => new Set(items.flatMap((i) => (i.kind === 'ask' && i.state === 'pending' ? [i.id.replace(/^ask-/, '')] : []))), [items]);
   const box = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -250,6 +249,10 @@ export function Thread({ conversation: c }: { conversation: Conversation }) {
     if (away.now >= 0.5 && !away.frame) { away.last = performance.now(); away.frame = requestAnimationFrame(step); }
     place();
   };
+  useLayoutEffect(() => {
+    const waiting = items.filter((i) => i.kind === 'ask' && i.state === 'pending').map((i) => i.id);
+    if (!isShowing(c.id)) setUp(new Set(waiting)); else if (waiting.length) setUp((was) => (waiting.every((x) => was.has(x)) ? was : new Set([...was, ...waiting])));
+  }, [items, c.id]);
   useLayoutEffect(() => {
     if (!isShowing(c.id)) { pinned.current = true; setBack(false); toEnd('at once'); return; }
     if (items.at(-1)?.kind === 'user') pinned.current = true; else if (moved(4, 60)) pinned.current = false;
@@ -303,7 +306,7 @@ export function Thread({ conversation: c }: { conversation: Conversation }) {
             if (b.type === 'work') return <Work key={b.id} tools={b.tools} asking={asking} />;
             const { item, tail } = b;
             if (item.kind === 'agent') return <Reply key={`${c.id}-${replies++}`} conversation={c.id} text={item.text} tail={tail && !(typing && i === blocks.length - 1)} />;
-            return <View key={item.id} id={c.id} item={item} tail={tail} />;
+            return <View key={item.id} id={c.id} item={item} tail={tail} onGone={gone} />;
           })}
         </div>
       </div>

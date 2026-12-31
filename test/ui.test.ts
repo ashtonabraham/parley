@@ -64,6 +64,8 @@ afterEach(async (t) => {
   if (skip || !('passed' in t) || t.passed) return;
   console.log('On screen when it failed:', JSON.stringify(await page.evaluate(() => ({
     keyboard: document.activeElement?.id || document.activeElement?.className || document.activeElement?.tagName,
+    message: document.querySelector<HTMLTextAreaElement>('#composer')?.value,
+    conversations: [...document.querySelectorAll('.row')].map((r) => `${r.querySelector('b')?.textContent}${r.classList.contains('selected') ? ' (open)' : ''}`),
     panels: [...document.querySelectorAll('.panels [aria-pressed=true]')].map((b) => b.getAttribute('aria-label')),
     terminals: [...document.querySelectorAll('.shell')].map((e) => [...e.querySelectorAll('.xterm-rows > div')].map((r) => r.textContent!.trimEnd()).filter(Boolean).slice(-12)),
   }))));
@@ -1507,6 +1509,144 @@ test('each conversation has its own panels, and finds them as it left them', { s
   const now = (await page.locator('.row.selected').getAttribute('data-id'))!;
   assert.deepEqual((await open()).toSorted(), ((kept[now] ?? []) as string[]).map((p) => p[0]!.toUpperCase() + p.slice(1)).toSorted());
   assert.ok(!(fresh in kept) && a in kept);
+});
+
+/** Start a conversation in the usual project, and wait until it's there. */
+const another = async () => {
+  const was = await page.locator('.row.selected').getAttribute('data-id');
+  await page.locator('.sidebar-top [aria-haspopup=menu]').click();
+  await page.getByRole('menuitem', { name: /recipe-box/ }).click();
+  await page.waitForFunction((id) => document.querySelector<HTMLElement>('.row.selected')?.dataset.id !== id, was);
+  await page.getByText('What should we build?').waitFor();
+  return (await page.locator('.row.selected').getAttribute('data-id'))!;
+};
+/** On every frame until you call what this returns: the cards' heights and whether each is out of use, and where your message and the three dots are. */
+const watchCards = async () => {
+  await page.evaluate(() => {
+    const seen: object[] = [];
+    let frame = requestAnimationFrame(function look() {
+      const box = document.querySelector('.thread')!;
+      seen.push({ cards: [...box.querySelectorAll<HTMLElement>('.card')].map((c) => [c.offsetHeight, c.inert]), message: [...box.querySelectorAll('.mine')].at(-1)?.getBoundingClientRect().top, dots: box.querySelector('.dots')?.closest('.theirs')!.getBoundingClientRect().top });
+      frame = requestAnimationFrame(look);
+    });
+    Object.assign(window, { seenCards: () => { cancelAnimationFrame(frame); return seen; } });
+  });
+  return () => page.evaluate(() => (window as unknown as { seenCards: () => { cards: [number, boolean][]; message: number; dots?: number }[] }).seenCards());
+};
+const still = () => page.waitForFunction(() => !document.querySelector('.card[data-moving], .bubble[data-growing]'));
+/** No step goes the wrong way. */
+const oneWay = (n: number[], way: 1 | -1) => n.every((x, i) => i === 0 || (x - n[i - 1]!) * way >= -1.01);
+
+test('a request opens up from a circle, and folds away once it’s answered', { skip }, async () => {
+  const first = await another();
+  let seen = await watchCards();
+  await say('Please add notes.');
+  await page.locator('.card').waitFor();
+  await still();
+  let tall = (await seen()).flatMap((f) => f.cards.map(([h]) => h));
+  const full = tall.at(-1)!;
+  assert.ok(tall[0]! < 60 && full > 150, `from ${tall[0]} to ${full}`);
+  assert.ok(oneWay(tall, 1) && tall.filter((h) => h > 60 && h < full - 5).length >= 3, `it grows bit by bit: ${tall.join(' ')}`);
+
+  // One that's waiting is just there when you come back to it.
+  await another();
+  seen = await watchCards();
+  await page.locator(`.row[data-id="${first}"]`).click();
+  await page.locator('.card').waitFor();
+  await page.waitForTimeout(150);
+  assert.deepEqual([...new Set((await seen()).flatMap((f) => f.cards.map(([h]) => h)))], [full]);
+
+  // Room for "No, do this instead" is made smoothly, and given back.
+  seen = await watchCards();
+  await page.getByRole('button', { name: 'No', exact: true }).click();
+  await page.locator('.refuse').waitFor();
+  await still();
+  tall = (await seen()).flatMap((f) => f.cards.map(([h]) => h));
+  const more = tall.at(-1)!;
+  assert.ok(more > full + 15 && oneWay(tall, 1) && tall.filter((h) => h > full + 2 && h < more - 2).length >= 2, `it makes room: ${tall.join(' ')}`);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction((h) => document.querySelector<HTMLElement>('.card')!.offsetHeight === h, full);
+
+  // Answered. The reply is kept back, so there are only the dots below it.
+  const go = mock.hold();
+  seen = await watchCards();
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await page.locator('.card').waitFor({ state: 'detached' });
+  await page.waitForTimeout(100);
+  const frames = await seen(), folding = frames.filter((f) => f.cards[0]?.[1]);
+  tall = folding.map((f) => f.cards[0]![0]);
+  assert.ok(oneWay(tall, -1) && tall.filter((h) => h > 5 && h < full - 5).length >= 3 && tall.at(-1)! < 40, `it folds bit by bit: ${tall.join(' ')}`);
+  const apart = frames.filter((f) => f.dots !== undefined).map((f) => f.dots! - f.message);
+  assert.ok(apart.length > 5 && oneWay(apart, -1), `the dots only ever move up: ${apart.map(Math.round).join(' ')}`);
+  const gone = frames.findLastIndex((f) => f.cards.length), before = frames[gone]!, after = frames[gone + 1]!;
+  assert.ok(Math.abs((after.dots! - after.message) - (before.dots! - before.message)) < 6, `and don’t drop into a gap once it’s gone: ${apart.map(Math.round).join(' ')}`);
+  go();
+  await thread().getByText('Added notes.md.').waitFor();
+  assert.ok(existsSync(path.join(project, 'notes.md')));
+});
+
+test('a request can be answered before it has finished opening, and doesn’t move at all if you’d rather it didn’t', { skip }, async () => {
+  await another();
+  // Pressed the moment it turns up, which is well before it's open.
+  await page.evaluate(() => {
+    const watch = new MutationObserver(() => { if (document.querySelector('.card')) { watch.disconnect(); requestAnimationFrame(() => { document.querySelector<HTMLElement>('.card [data-allow]')!.click(); }); } });
+    watch.observe(document.querySelector('.thread')!, { childList: true, subtree: true });
+  });
+  await say('Please add notes.');
+  await thread().getByText('Added notes.md.').waitFor();
+  await page.locator('.card').waitFor({ state: 'detached' });
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await another();
+  const seen = await watchCards();
+  await say('Please add notes.');
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  await page.locator('.card').waitFor({ state: 'detached' });
+  assert.equal(new Set((await seen()).flatMap((f) => f.cards.map(([h]) => h))).size, 1);
+  await page.emulateMedia({ reducedMotion: null });
+  await idle();
+});
+
+test('a plan stays to be read once you’ve approved it, and only its buttons fold away', { skip }, async () => {
+  await another();
+  await page.getByRole('button', { name: 'How much Claude can do without asking' }).click();
+  await page.getByRole('menuitemradio', { name: /Plan only/ }).click();
+  await say('Make a plan, please.');
+  const card = page.getByRole('region', { name: 'Plan' });
+  await card.getByRole('button', { name: 'Approve plan' }).waitFor();
+  await still();
+  const full = await card.evaluate((e: HTMLElement) => e.offsetHeight);
+  const seen = await watchCards();
+  await card.getByRole('button', { name: 'Approve plan' }).click();
+  await card.getByText('You approved this plan').waitFor();
+  await still();
+  const tall = (await seen()).flatMap((f) => f.cards.map(([h]) => h)), end = tall.at(-1)!;
+  assert.ok(end < full - 5 && oneWay(tall, -1) && tall.some((h) => h > end + 2 && h < full - 2), `bit by bit: ${tall.join(' ')}`);
+  assert.match(await card.innerText(), /Move to click\s+Listen for click\./);
+  await thread().getByText('On it.').waitFor();
+});
+
+test('Claude Code is started when you reach for the message box or type, not when you only look', { skip }, async () => {
+  const calls: string[] = [];
+  const note = (r: { postData(): string | null; url(): string }) => { if (r.url().endsWith('/call')) { const { method, args } = JSON.parse(r.postData()!); if (method === 'getReady') calls.push(args[0]); } };
+  await page.mouse.move(660, 300);
+  const [a, b] = [await another(), await another()];
+  page.on('request', note);
+  const asked = async (n: number) => { for (let i = 0; i < 100 && calls.length < n; i++) await page.waitForTimeout(50); };
+  const go = async (id: string) => { await page.locator(`.row[data-id="${id}"]`).click(); await page.waitForFunction((x) => document.querySelector<HTMLElement>('.row.selected')?.dataset.id === x, id); await page.waitForTimeout(100); };
+  await go(a);
+  await go(b);
+  assert.deepEqual(calls, [], 'looking starts nothing');
+  await page.getByRole('textbox', { name: 'Message' }).hover();
+  await page.keyboard.type('Hello');
+  await asked(1);
+  assert.deepEqual(calls, [b], 'once is enough');
+  await page.mouse.move(660, 300);
+  await go(a);
+  await page.keyboard.type('H');
+  await asked(2);
+  assert.deepEqual(calls, [b, a]);
+  page.off('request', note);
 });
 
 test('nothing went wrong in the console along the way', { skip }, () => { assert.deepEqual(problems, []); });

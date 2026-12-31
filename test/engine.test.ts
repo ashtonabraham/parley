@@ -213,6 +213,88 @@ test('if the agent has lost the session, it starts fresh and still answers', { s
   assert.ok(items.some((i) => i.kind === 'note' && /starting fresh/.test(i.text)));
 });
 
+/** The Claude Code processes this engine has started that are still going, by the folder they work in. */
+const running = (of: ParleyEngine, cwds: string[]): string[] => {
+  const agents = [...(of as unknown as { threads: Map<string, { info: { cwd: string }; agent?: { alive: boolean } }> }).threads.values()];
+  return cwds.filter((cwd) => agents.some((t) => t.info.cwd === cwd && t.agent?.alive));
+};
+
+test('Claude Code is started before you send, once, and for one waiting conversation at a time', { skip }, async () => {
+  const [a, b] = [tempDir('proj'), tempDir('proj')];
+  const first = await engine.create(a);
+  await engine.getReady(first.id);
+  assert.deepEqual(running(engine, [a, b]), [a], 'a new conversation is ready for its first message');
+  const second = await engine.create(b);
+  await engine.getReady(second.id);
+  assert.deepEqual(running(engine, [a, b]), [b], 'the one nobody wrote in is closed again');
+  const before = mock.requests.length;
+  assert.equal(last(await say(second.id, 'hello early bird'), 'agent').text, 'You said **hello early bird**');
+  assert.equal(mock.requests.length, before + 1, 'being ready sends nothing by itself');
+  await engine.getReady(first.id);
+  assert.deepEqual(running(engine, [a, b]), [a, b], 'one you’ve talked to stays, and doesn’t count');
+  // Coming back to one that was closed carries on where it left off.
+  await say(first.id, 'the word is rhubarb');
+  await engine.close();
+  engine = make();
+  await engine.load();
+  assert.deepEqual(running(engine, [a, b]), [], 'opening Parley starts nothing');
+  await engine.getReady(first.id);
+  await say(first.id, 'what was the word');
+  assert.match(JSON.stringify(mock.requests.at(-1)!.messages), /rhubarb/);
+});
+
+test('what you choose after it has started early still counts for the first message', { skip }, async () => {
+  const cwd = tempDir('proj');
+  const c = await engine.create(cwd);
+  await engine.getReady(c.id);
+  await engine.setTrust(c.id, 'edits');
+  await engine.setEffort(c.id, 'low');
+  await say(c.id, `write ${path.join(cwd, 'early.txt')}`); // It would need you first if it still asked.
+  assert.ok(existsSync(path.join(cwd, 'early.txt')));
+  assert.equal((mock.requests.at(-1) as unknown as { output_config?: { effort: string } }).output_config?.effort, 'low');
+});
+
+test('if starting early doesn’t work out it says nothing, and sending still does the right thing', { skip }, async () => {
+  const c = await engine.create(tempDir('proj'));
+  await say(c.id, 'before it was lost');
+  await engine.close();
+  const index = path.join(dir, 'conversations.json');
+  writeFileSync(index, readFileSync(index, 'utf8').replace((await engine.list()).find((x) => x.id === c.id)!.sessionId!, '22222222-2222-4222-8222-222222222222'));
+  engine = make();
+  await engine.load();
+  const had = (await engine.items(c.id)).length;
+  await engine.getReady(c.id);
+  await new Promise((r) => setTimeout(r, 1500)); // Long enough for it to find out that the session is gone.
+  const now = (await engine.list()).find((x) => x.id === c.id)!;
+  assert.deepEqual([(await engine.items(c.id)).length, now.status], [had, 'idle']);
+  const items = await say(c.id, 'are you there');
+  assert.equal(last(items, 'agent').text, 'You said **are you there**');
+  assert.ok(items.some((i) => i.kind === 'note' && /starting fresh/.test(i.text)));
+  assert.equal(items.filter((i) => i.kind === 'user').length, 2, 'nothing is sent twice');
+
+  const gone = tempDir('proj');
+  const moved = await engine.create(gone);
+  await engine.getReady(moved.id);
+  await engine.getReady((await engine.create(tempDir('proj'))).id); // Takes its place.
+  rmSync(gone, { recursive: true });
+  await engine.getReady(moved.id);
+  assert.equal((await engine.items(moved.id)).length, 0);
+  await engine.send(moved.id, 'hi', []);
+  assert.match(last(await engine.items(moved.id), 'note').text, /has moved or been deleted/);
+});
+
+test('quitting while Claude Code is still being started leaves nothing running', { skip }, async () => {
+  const other = new ParleyEngine({ dir: tempDir('data'), env, trash: async () => {}, command: claudePath!, spawnPty: () => { throw new Error('unused'); } });
+  await other.load();
+  const [a, b] = [tempDir('proj'), tempDir('proj')];
+  await other.remove((await other.create(a)).id);
+  const c = await other.create(b);
+  const starting = other.getReady(c.id);
+  await other.close();
+  await starting;
+  assert.deepEqual(running(other, [a, b]), []);
+});
+
 test('images reach the model; other files are passed by path', { skip }, async () => {
   const c = await engine.create(tempDir('proj'));
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';

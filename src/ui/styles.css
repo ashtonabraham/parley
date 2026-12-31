@@ -352,7 +352,10 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 .output { margin: 3px 0 7px 22px; padding: 9px 11px; max-height: 280px; overflow: auto; font: 11.5px/1.5 var(--mono); color: var(--ink); background: var(--well); border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 
 /* Things only you can decide */
-.card { align-self: flex-start; width: min(560px, 100%); margin: 8px 0; padding: 14px 16px; border-radius: 18px; border: 1.5px solid var(--line); user-select: text; }
+.card { flex: none; align-self: flex-start; width: min(560px, 100%); margin: 8px 0; border-radius: 18px; border: 1.5px solid var(--line); user-select: text; transform-origin: 0 100%; transition: border-color 0.25s; }
+.card > .inside { padding: 14px 16px; }
+.card[data-moving] { overflow: clip; }
+.card[data-moving] > .inside { mask-composite: intersect; }
 .card:has(.actions, .option) { border-color: var(--accent); }
 .card h3, .card legend { font-size: 14.5px; font-weight: 600; margin-bottom: 8px; padding: 0; }
 .ask-detail { font: 12.5px/1.5 var(--mono); padding: 9px 11px; max-height: 200px; overflow: auto; background: var(--well); border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; }

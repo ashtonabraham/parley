@@ -57,6 +57,12 @@ export function agent(dir) {
       [use('Bash', { command: `echo ${'very-long-argument-'.repeat(12)}`, description: 'Check which project the server on this port belongs to and whether it responds properly' })],
       [text('Checked.')],
     ][step] ?? [text('Done.')];
+    // It writes the plan to the file it's told about, and then asks you about it.
+    if (ask.includes('make a plan')) return [
+      [use('Write', { file_path: /\/[^\s"\\]+\.claude\/plans\/[^\s"\\]+\.md/.exec(JSON.stringify(body.messages))?.[0], content: '## Move to click\n\n1. Listen for `click`.\n2. Test it on a phone.\n3. Remove the old handler.\n' })],
+      [use('ExitPlanMode', {})],
+      [text('On it.')],
+    ][step] ?? [text('Done.')];
     if (ask.includes('add notes')) return [
       [use('Write', { file_path: file('notes.md'), content: '# Notes\n\nTry it with asparagus.\n' })],
       [text('Added `notes.md`.')],

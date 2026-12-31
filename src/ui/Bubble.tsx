@@ -18,23 +18,26 @@ let showing: string | null = null;
 export const nowShowing = (id: string | null): void => { showing = id; };
 export const isShowing = (id: string): boolean => showing === id;
 
-/** The bubbles that are changing size right now. */
-export const growing = new Set<Bubble>();
+/** The bubbles and cards that are changing size right now. */
+export const growing = new Set<object>();
 
 const STRENGTH = 26;
 /** As wide and tall as one line of words: a circle, with these corners. */
-const CIRCLE = 36;
-type Size = Record<'width' | 'height', number>;
+export const CIRCLE = 36;
+export type Size = Record<'width' | 'height', number>;
 /** Its size in the layout, whatever it's scaled to at the moment. */
-const sizeOf = (e: Element): Size => { const s = getComputedStyle(e); return { width: parseFloat(s.width), height: parseFloat(s.height) }; };
+export const sizeOf = (e: Element): Size => { const s = getComputedStyle(e); return { width: parseFloat(s.width), height: parseFloat(s.height) }; };
 
 /** Whether enough of something new can be seen for it to open up. */
-const inView = (e: Element): boolean => e.getBoundingClientRect().top + CIRCLE * 0.6 < e.closest('.thread')!.getBoundingClientRect().bottom;
+export const inView = (e: Element): boolean => e.getBoundingClientRect().top + CIRCLE * 0.6 < e.closest('.thread')!.getBoundingClientRect().bottom;
 /** The circle that everything new starts as pops up. */
-function pop(e: Element): void {
+export function pop(e: Element): void {
   e.animate({ opacity: [0, 1] }, { duration: 60 });
   e.animate({ transform: ['scale(0.25)', 'none'] }, { duration: 220, easing: 'cubic-bezier(0.2, 0.8, 0.3, 1)' });
 }
+
+/** Words it hasn't reached yet fade out towards its edge. The closer it gets to its new size, the narrower the fade. */
+export const fadeTo = (way: string, edge: number, s: Spring): string => `linear-gradient(to ${way}, #000 ${edge - Math.min(Math.max(s.to - s.now, 0), 32)}px, transparent ${edge}px)`;
 
 /** A picture you've sent. It opens up from a circle too, but it's uncovered, because resizing it would squash it. */
 export function Picture({ conversation, src, alt }: { conversation: string; src: string | undefined; alt: string }) {
@@ -134,15 +137,13 @@ export class Bubble extends PureComponent<{ conversation: string; mine?: boolean
     this.frame = requestAnimationFrame(this.step);
   };
 
-  /** Words it hasn't reached yet fade out towards its edge. The closer it gets to its new size, the narrower the fade. */
   draw(): void {
     const { width, height } = this.size!, { style } = this.box.current!;
-    const fade = (s: typeof width, way: string) => { const edge = s.now - s.padding; return `linear-gradient(to ${way}, #000 ${edge - Math.min(Math.max(s.to - s.now, 0), 32)}px, transparent ${edge}px)`; };
     style.width = `${width.now}px`;
     style.height = `${height.now}px`;
     style.opacity = this.waiting ? '0' : '';
     if (this.reserved) style.marginBottom = `${height.to - height.now}px`;
-    this.inside.style.maskImage = `${fade(width, this.props.mine ? 'left' : 'right')}, ${fade(height, 'bottom')}`;
+    this.inside.style.maskImage = `${fadeTo(this.props.mine ? 'left' : 'right', width.now - width.padding, width)}, ${fadeTo('bottom', height.now - height.padding, height)}`;
   }
 
   /** Done growing: back to being as big as what's in it. */

@@ -4,7 +4,7 @@ import { Arm, Robot } from './Antics.tsx';
 import { Badge, EFFORT, Icon, Menu, projectName, TRUST, type MenuOption } from './bits.tsx';
 import { toUpload } from './files.ts';
 import { handOver, MicIcon } from './MicIcon.tsx';
-import { attempt, draftOf, editDraft, engine, getState, sendDraft, shell, useStore } from './store.ts';
+import { attempt, draftOf, editDraft, engine, expectMessage, getState, sendDraft, shell, useStore } from './store.ts';
 import { TrustIcon } from './TrustIcon.tsx';
 import { weave } from './voice.ts';
 import { Voice } from './Voice.tsx';
@@ -135,7 +135,7 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
   const efforts = models.find((m) => m.value === c.model)?.efforts ?? [];
 
   return (
-    <div className="composer">
+    <div className="composer" onPointerEnter={() => expectMessage(c.id)}>
       {hints.length > 0 && (
         <ul className="hints" role="listbox" id="hints" aria-label="Suggestions">
           {hints.map((h, i) => <li key={h.value} id={`hint-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => { e.preventDefault(); accept(h); }} onMouseMove={() => setAt(i)}><b>{token?.kind === '/' ? `/${h.value}` : h.value}</b>{h.about && <small>{h.about}</small>}</li>)}
@@ -158,10 +158,10 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
         <input ref={picker} type="file" multiple hidden onChange={(e) => { void attach(c.id, [...(e.currentTarget.files ?? [])]); e.currentTarget.value = ''; }} />
         <div className="field" data-voice={talking?.id === c.id || undefined}>
           <textarea id="composer" ref={input} rows={1} value={draft.text} placeholder="Message Claude" aria-label="Message" aria-controls={hints.length ? 'hints' : undefined} aria-activedescendant={hints.length ? `hint-${at}` : undefined}
-            onChange={(e) => { setCaret(e.currentTarget.selectionStart); editDraft(c.id, { text: e.currentTarget.value }); }}
+            onChange={(e) => { setCaret(e.currentTarget.selectionStart); editDraft(c.id, { text: e.currentTarget.value }); expectMessage(c.id); }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)} onKeyDown={onKeyDown} onBlur={() => setHints([])}
             onPaste={(e) => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); void attach(c.id, files); } }} />
-          {shell.canDictate && <button type="button" ref={mic} className="mic" aria-label="Dictate" title="Dictate (⌘D)" onClick={() => setTalking({ id: c.id, at: input.current!.selectionEnd })}><MicIcon shape="mic" /></button>}
+          {shell.canDictate && <button type="button" ref={mic} className="mic" aria-label="Dictate" title="Dictate (⌘D)" onClick={() => { setTalking({ id: c.id, at: input.current!.selectionEnd }); expectMessage(c.id); }}><MicIcon shape="mic" /></button>}
           {c.status !== 'idle' && !ready
             ? <button type="button" className="send stop" aria-label="Stop" title="Stop (⌘.)" onClick={() => void attempt(engine.stop(c.id))}><Icon name="stop" size={18} /></button>
             : <button type="button" className="send" aria-label="Send" title="Send" disabled={!ready} onClick={() => void sendDraft(c.id)}><Icon name="up" size={17} /></button>}

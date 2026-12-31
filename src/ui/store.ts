@@ -216,6 +216,15 @@ function arrived(id: string): Partial<State> {
   } } };
 }
 
+let expected = { id: '', at: -Infinity };
+/** You've reached for the message box or started typing, so Claude Code can be starting while you do. */
+export function expectMessage(id: string): void {
+  const now = performance.now();
+  if (expected.id === id && now - expected.at < 60_000) return; // It's ready, or it will be in a moment.
+  expected = { id, at: now };
+  void engine.getReady(id).catch(() => {}); // If something's wrong, you'll hear when you send.
+}
+
 export async function sendDraft(id: string): Promise<void> {
   if (sending.has(id)) return;
   const draft = draftOf(state, id);

@@ -40,6 +40,8 @@ interface Thread {
   live: Map<string, AgentItem>;
   /** The last message sent, kept so it can be retried if resuming fails. */
   lastSent?: Record<string, unknown>[];
+  /** A message is on its way, though nothing shows it yet. */
+  sending?: boolean;
 }
 
 export interface EngineOptions {
@@ -57,6 +59,9 @@ export class ParleyEngine implements Engine {
   private terminals: Terminals;
   private opts: EngineOptions;
   private info: { commands: SlashCommand[]; models: ModelOption[] } = { commands: [], models: [] };
+  /** The conversation whose process was started early and hasn't been needed yet. */
+  private spare: Thread | undefined;
+  private closed = false;
 
   constructor(opts: EngineOptions) {
     this.opts = opts;
@@ -93,8 +98,9 @@ export class ParleyEngine implements Engine {
   private emit(e: EngineEvent): void { for (const fn of this.listeners) fn(e); }
 
   async close(): Promise<void> {
+    this.closed = true;
     this.terminals.closeAll();
-    for (const t of this.threads.values()) { clearTimeout(t.idle); t.agent?.close(); }
+    for (const t of this.threads.values()) this.retire(t);
     await this.store.flush();
   }
 
@@ -139,16 +145,14 @@ export class ParleyEngine implements Engine {
     const t: Thread = { info, items: [], asks: new Map(), live: new Map() };
     this.threads.set(info.id, t);
     this.changed(info);
-    // The very first time, start Claude Code early to learn which models and commands it offers.
-    if (!this.info.models.length) void this.agentFor(t, true);
+    void this.getReady(info.id); // You're about to say something. The very first time, this is also how Parley learns which models and commands there are.
     return info;
   }
 
   async remove(id: string): Promise<void> {
     const t = this.get(id);
     this.threads.delete(id);
-    clearTimeout(t.idle);
-    t.agent?.close();
+    this.retire(t);
     this.terminals.closeAll(id);
     await this.store.remove(id);
     this.store.saveIndex(() => this.index());
@@ -202,11 +206,34 @@ export class ParleyEngine implements Engine {
 
   // ── Talking ────────────────────────────────────────────────────────────────
 
-  async send(id: string, text: string, uploads: Upload[]): Promise<void> {
+  /**
+   * Start Claude Code while you're still typing. With your plugins and settings that can take half a second, which
+   * you'd otherwise spend waiting for the reply. Nothing is sent, so it costs nothing, and if it doesn't work out
+   * then it's quiet: sending tries again, and says what's wrong.
+   */
+  async getReady(id: string): Promise<void> {
     const t = this.get(id);
-    await this.itemsOf(t);
-    if (!text.trim() && !uploads.length) return;
+    if (t.sending || t.info.status !== 'idle') return;
+    if (!t.agent?.alive) {
+      // Only one is ever kept waiting, however many conversations you look in on.
+      if (this.spare && this.spare !== t) this.retire(this.spare);
+      this.spare = t;
+      await this.agentFor(t, true);
+      if (this.spare && this.spare !== t && !t.sending && t.info.status === 'idle') { this.retire(t); return; } // You've moved on already.
+    }
+    this.rest(t);
+  }
 
+  async send(id: string, text: string, uploads: Upload[]): Promise<void> {
+    if (!text.trim() && !uploads.length) return;
+    const t = this.get(id);
+    t.sending = true;
+    if (this.spare === t) this.spare = undefined;
+    try { await this.deliver(t, text, uploads); } finally { t.sending = false; }
+  }
+
+  private async deliver(t: Thread, text: string, uploads: Upload[]): Promise<void> {
+    await this.itemsOf(t);
     const attachments: Attachment[] = [];
     const content: Record<string, unknown>[] = [];
     const references: string[] = [];
@@ -219,7 +246,7 @@ export class ParleyEngine implements Engine {
         continue;
       }
       const data = up.data ? Buffer.from(up.data, 'base64') : null;
-      const file = up.path || (data ? await this.store.addAttachment(id, up.name, data) : '');
+      const file = up.path || (data ? await this.store.addAttachment(t.info.id, up.name, data) : '');
       if (!file) continue;
       attachments.push({ name: up.name, path: file, mime: up.mime, thumb: up.thumb });
       const image = IMAGE_TYPES.has(up.mime) ? (data ?? await readFile(file).catch(() => null)) : null;
@@ -300,9 +327,11 @@ export class ParleyEngine implements Engine {
     clearTimeout(t.idle);
     if (t.agent?.alive) return t.agent;
     const command = await this.command();
-    if (!command && quiet) return null;
+    const missing = !(await stat(t.info.cwd).catch(() => null));
+    if (this.closed || !this.threads.has(t.info.id)) return null; // Parley was quit or the conversation deleted while we were checking.
+    if (quiet && (!command || missing)) return null;
     if (!command) { this.note(t, 'Claude Code isn’t installed on this computer, so there’s nobody to reply. Install it, then send your message again.', 'problem'); return null; }
-    if (!(await stat(t.info.cwd).catch(() => null))) { this.note(t, `The folder ${t.info.cwd} has moved or been deleted.`, 'problem'); return null; }
+    if (missing) { this.note(t, `The folder ${t.info.cwd} has moved or been deleted.`, 'problem'); return null; }
     if (t.agent?.alive) return t.agent; // Started while we were checking.
     const folders = (t.info.folders ?? []).filter((f) => existsSync(f)); // You may have moved one since.
     const agent: Agent = new Agent(
@@ -311,6 +340,21 @@ export class ParleyEngine implements Engine {
     );
     t.agent = agent;
     return agent;
+  }
+
+  /** Close its process. The next message starts another, which picks up where this one was. */
+  private retire(t: Thread): void {
+    clearTimeout(t.idle);
+    if (this.spare === t) this.spare = undefined;
+    t.agent?.close();
+    t.agent = undefined;
+  }
+
+  /** It has nothing to do for now, so don't keep it forever. */
+  private rest(t: Thread): void {
+    clearTimeout(t.idle);
+    t.idle = setTimeout(() => { if (t.info.status === 'idle' && !t.sending) this.retire(t); }, IDLE_MS);
+    t.idle.unref();
   }
 
   async stop(id: string): Promise<void> {
@@ -469,6 +513,8 @@ export class ParleyEngine implements Engine {
   }
 
   private onTurnEnd(t: Thread, agent: Agent, e: Extract<AgentEvent, { type: 'turn-end' }>): void {
+    // It was started early and failed before you'd asked it anything. That's for sending to find out, and to say.
+    if (t.info.status === 'idle') { this.retire(t); return; }
     if (e.problem === 'lost-session' && t.lastSent) {
       // Claude Code clears old sessions. Start fresh and resend rather than fail.
       t.info.sessionId = undefined;
@@ -488,10 +534,7 @@ export class ParleyEngine implements Engine {
     this.emit({ type: 'files-touched', conversationId: t.info.id });
     if (!e.problem) void this.nameIfDue(t);
     // A signed-out process never recovers, so the next message should start a new one.
-    if (e.problem === 'signed-out') { t.agent = undefined; agent.close(); return; }
-    clearTimeout(t.idle);
-    t.idle = setTimeout(() => { if (t.info.status === 'idle') { t.agent?.close(); t.agent = undefined; } }, IDLE_MS);
-    t.idle.unref();
+    if (e.problem === 'signed-out') this.retire(t); else this.rest(t);
   }
 
   private finishTurn(t: Thread): void {

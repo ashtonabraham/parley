@@ -4,7 +4,7 @@ Parley is an interface for Claude Code. It does not call a model itself: it runs
 
 ```
  Interface (React)            src/ui        sandboxed, no Node access
-        │  25 typed calls ↓   events ↑      src/shared/types.ts
+        │  27 typed calls ↓   events ↑      src/shared/types.ts
  Desktop shell (Electron)     src/main      windows, menus, notifications
         │
  Engine (plain Node)          src/core      knows nothing about Electron
@@ -27,6 +27,7 @@ Details that shaped it:
 - **Lost sessions.** Conversations continue with `--resume`. If Claude Code has cleared the session, Parley says so in the thread, starts a new one and resends your message.
 - **Names come from Claude Code too.** It can title a conversation from a short description. Parley sends the opening and the latest messages, after the first reply and then less and less often. A name you typed yourself is never replaced. It won't take instructions on how long a title should be, so `shortName` drops words from the end until it fits on one line of the sidebar.
 - **Quiet processes are closed** after 15 minutes and resumed by your next message, so twenty old conversations don't mean twenty processes.
+- **A process is started before it's needed.** With real settings and plugins, starting takes a quarter to half a second, which used to be part of the wait for a reply. Now it happens when you make a conversation, move the pointer to the message box or start typing. Nothing is sent to a model, so it uses none of your plan. Only one process you haven't used yet is kept at a time, looking at a conversation starts nothing, and if starting early fails it's quiet: sending tries again and says what's wrong.
 
 ## Decisions
 
@@ -43,6 +44,8 @@ Details that shaped it:
 **A conversation's globe is worked out, not drawn.** `globe.ts` places its lines on a tilted sphere and hands the browser one gap's worth of turning, which it repeats. Its color belongs to the project, so conversations about the same code look alike. It's saved with each conversation, and a new project gets one from `unusedColor`, which looks at every color in use, so no two projects match, and a new one looks nothing like the latest few. You can choose another from the menu of any conversation there, which changes them all. The filter above the list uses the same colors. It's only there with more than one project, and it isn't remembered, so nothing is ever missing when you open the app. With Reduce Motion on, the globe stays still and only the flash remains, slowed down.
 
 **The dots grow into the reply.** The dots and the reply that follows are the same element: replies are keyed by their number in the conversation, so the next one takes over the dots' bubble. In `Bubble.tsx` the words are laid out at their full size straight away, and the bubble catches up on a spring that keeps its speed as more words come. A new bubble starts as a circle and grows the same way; a picture is uncovered instead, since resizing it would squash it. The dots wait a moment before showing after a reply, since Claude Code is still "working" briefly after its last words.
+
+**Cards open and fold.** Anything that wants an answer is a `Card.tsx`. It opens from a circle on the same kind of spring as a bubble, and its content is laid out once at full size, so it can be answered before it has finished opening. An answered request folds away into its step, which tells the rest. The conversation keeps it only until it has folded, and it takes its margins with it, or everything below would drop at the end. An approved plan stays to be read, and only its buttons go. A `MutationObserver` hears about changes inside a card before they're painted, so it can start from the size it was.
 
 **Following the conversation.** `Thread.tsx` keeps one number: how far the end is from what you see. A new message adds to it, and it glides to nothing on the same kind of spring. Growing bubbles and window resizing are smooth already, so the view stays right with those, at whatever distance is left. Opening a conversation goes to its end at once. What you send stays in the message box until it's in the conversation, so both change in the same frame and nothing jumps.
 
