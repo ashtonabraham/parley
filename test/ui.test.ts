@@ -80,6 +80,8 @@ const shot = async (name: string) => {
   for (const scheme of ['light', 'dark'] as const) { await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' }); await page.waitForTimeout(80); await page.screenshot({ path: path.join(shots, `${name}-${scheme}.png`) }); }
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: null });
 };
+/** The message box puts its cursor in place a frame after it fills something in for you. Nobody types that soon, but a test can. */
+const write = async (text: string) => { await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))); await page.locator('#composer').fill(text); };
 const say = async (text: string) => { await page.getByRole('textbox', { name: 'Message' }).fill(text); await page.keyboard.press('Enter'); };
 const thread = () => page.getByRole('log');
 const idle = () => page.waitForFunction(() => document.querySelector('.thread-wrap [role=status]')!.textContent === '' || /Finished|Stopped/.test(document.querySelector('.thread-wrap [role=status]')!.textContent!));
@@ -449,7 +451,7 @@ test('typing @ and / offers files and commands', { skip }, async () => {
   await shot('8-mention');
   await page.keyboard.press('Enter');
   assert.equal(await box.inputValue(), 'Look at @store.js ');
-  await box.fill('');
+  await write('');
   await box.pressSequentially('/comp');
   await page.getByRole('option', { name: /\/compact/ }).waitFor();
   await page.keyboard.press('Escape');
@@ -492,6 +494,7 @@ test('the plus button adds files and folders, and brings up the lists of files a
   assert.equal(await box.inputValue(), '/the login page');
   const all = await page.getByRole('option').count();
   assert.ok(all > 7, `${all} commands`);
+  await page.waitForFunction(() => document.activeElement?.id === 'composer');
   await page.keyboard.press('ArrowUp');
   await page.waitForFunction(() => { const e = document.querySelector('.hints [aria-selected=true]:last-child'); if (!e) return false; const a = e.getBoundingClientRect(), b = e.parentElement!.getBoundingClientRect(); return a.top >= b.top && a.bottom <= b.bottom; });
   await page.keyboard.press('ArrowDown');
@@ -504,11 +507,11 @@ test('the plus button adds files and folders, and brings up the lists of files a
   await page.keyboard.press('Enter');
   assert.equal(await box.inputValue(), `${first} the login page`);
 
-  await box.fill('Look at');
+  await write('Look at');
   await pick('Mention a project file');
   await page.getByRole('option', { name: 'store.js' }).click();
   assert.equal(await box.inputValue(), 'Look at @store.js ');
-  await box.fill('');
+  await write('');
 });
 
 test('images can be pasted and seen before sending', { skip }, async () => {
@@ -896,7 +899,7 @@ test('dictation: you talk, press return, and what you said is where the cursor w
   await command();
   await bar.waitFor({ state: 'detached' });
   assert.equal(await box.inputValue(), 'Do it now');
-  await box.fill('');
+  await write('');
 });
 
 test('dictation: the microphone turns into the check mark, then a ring, and back into the microphone', { skip }, async () => {
@@ -1000,7 +1003,7 @@ test('dictation: cancelling, hearing nothing, being refused and trying again', {
   await bar.waitFor({ state: 'detached' });
   assert.equal(await box.inputValue(), 'Keep this please');
   assert.equal((await microphone()).on, false);
-  await box.fill('');
+  await write('');
 });
 
 test('dictation: going to another conversation stops listening, and your words go to the one you were in', { skip }, async () => {
@@ -1017,7 +1020,7 @@ test('dictation: going to another conversation stops listening, and your words g
   assert.equal(await box.inputValue(), '');
   await rows.nth(0).click();
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#composer')!.value === 'for the first one');
-  await box.fill('');
+  await write('');
 });
 
 test('choosing what Claude may do turns one icon into the other, and the effort and model buttons have a little fun', { skip }, async () => {
@@ -1118,6 +1121,8 @@ test('the colored box glides to the conversation you choose, quicker the further
     await page.getByRole('menuitem', { name: /recipe-box/ }).click();
     await page.waitForFunction((n) => document.querySelectorAll('.row').length > n, before);
   }
+  // One that's still sliding in brings its own colored box, so nothing would glide to it.
+  await page.waitForFunction(() => ![...document.querySelectorAll('.row')].some((e) => e.getAnimations().length));
   const top = (n: number) => page.locator('.row').nth(n).evaluate((e) => (e as HTMLElement).offsetTop);
   const glide = async (to: number) => {
     // All in one go, so a slow machine can't miss it.
