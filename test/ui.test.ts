@@ -70,8 +70,9 @@ afterEach(async (t) => {
     terminals: [...document.querySelectorAll('.shell')].map((e) => [...e.querySelectorAll('.xterm-rows > div')].map((r) => r.textContent!.trimEnd()).filter(Boolean).slice(-12)),
   }))));
   mock.release();
+  // Never `null`, which is whatever this computer is set to. With Reduce Motion on, there's nothing to test.
   await page.setViewportSize({ width: 1320, height: 840 });
-  await page.emulateMedia({ colorScheme: 'light', reducedMotion: null });
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
   await page.reload();
 });
 after(async () => { await browser?.close(); await app?.close(); mock?.close(); });
@@ -80,7 +81,7 @@ const shot = async (name: string) => {
   if (!shots) return;
   mkdirSync(shots, { recursive: true });
   for (const scheme of ['light', 'dark'] as const) { await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' }); await page.waitForTimeout(80); await page.screenshot({ path: path.join(shots, `${name}-${scheme}.png`) }); }
-  await page.emulateMedia({ colorScheme: 'light', reducedMotion: null });
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
 };
 /** The message box puts its cursor in place a frame after it fills something in for you. Nobody types that soon, but a test can. */
 const write = async (text: string) => { await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))); await page.locator('#composer').fill(text); };
@@ -1603,7 +1604,7 @@ test('a request can be answered before it has finished opening, and doesn’t mo
   await page.getByRole('button', { name: 'Allow', exact: true }).click();
   await page.locator('.card').waitFor({ state: 'detached' });
   assert.equal(new Set((await seen()).flatMap((f) => f.cards.map(([h]) => h))).size, 1);
-  await page.emulateMedia({ reducedMotion: null });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await idle();
 });
 
