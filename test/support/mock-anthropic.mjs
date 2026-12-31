@@ -37,7 +37,7 @@ function stream(res, model, blocks, delay) {
 export function startMock(reply, { delay = 2, port = 0, title = () => 'A named conversation' } = {}) {
   const requests = [];
   const names = []; // Kept apart, so requests.at(-1) is always the conversation.
-  let ready = Promise.resolve();
+  let ready = Promise.resolve(), release = () => {};
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => (raw += c));
@@ -62,5 +62,7 @@ export function startMock(reply, { delay = 2, port = 0, title = () => 'A named c
   });
   return new Promise((ok) => server.listen(port, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, requests, names, close: () => server.close(),
     /** Keep replies back, as if it were still thinking, until you call what this returns. */
-    hold: () => { let go; ready = new Promise((ok) => { go = ok; }); return () => go(); } })));
+    hold: () => { ready = new Promise((ok) => { release = ok; }); return release; },
+    /** Let go of any that are still kept back. */
+    release: () => release() })));
 }
