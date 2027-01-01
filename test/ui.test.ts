@@ -294,7 +294,7 @@ test('how much Claude can do shows as a badge, leaves your colors alone, and cha
   const [row, bubble, none] = await colors();
   assert.equal(none, null, 'Ask first has no badge');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  for (const name of ['Edit freely', 'Plan only']) {
+  for (const name of ['Edit freely', 'Plan only', 'Allow everything']) {
     assert.deepEqual(await pick(name), ['transform'], `${name} pops up`);
     assert.equal(await page.locator('.row.selected').getByRole('img').count(), 1);
     assert.deepEqual((await colors()).slice(0, 2), [row, bubble]);
@@ -1032,7 +1032,7 @@ test('choosing what Claude may do turns one icon into the other, and the effort 
   const button = page.getByRole('button', { name: 'How much Claude can do without asking' });
   const was = await button.innerText();
   const icons: { from: string; halfway: string; to: string; turns: number }[] = [];
-  for (const name of ['Edit freely', 'Plan only', 'Ask first', was]) {
+  for (const name of ['Edit freely', 'Plan only', 'Allow everything', 'Ask first', was]) {
     if (await button.innerText() === name) continue;
     await button.click();
     icons.push(await page.getByRole('menuitemradio', { name }).evaluate(async (item, name) => {

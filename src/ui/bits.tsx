@@ -28,6 +28,7 @@ const PATHS = {
   ask: 'M7 7.3a3 3 0 1 1 4.6 2.5c-1 .7-1.6 1.3-1.6 2.6M10 16h.01',
   edits: 'M3.8 16.2l.9-3.8 8.5-8.5a2 2 0 0 1 2.9 2.9l-8.5 8.5Z',
   plan: 'M2.8 5.8l1.7 1.7 3-3.3M11 6h6.2M2.8 13.8l1.7 1.7 3-3.3M11 14h6.2',
+  anything: 'M11.4 2.6L4.6 11.4h4.6l-.8 6 6.9-8.9h-4.7Z',
   tuck: 'M12.5 5l-5 5 5 5',
   clip: 'M16.3 9.3l-6.4 6.4a3.9 3.9 0 0 1-5.5-5.5l6.6-6.6a2.6 2.6 0 0 1 3.7 3.7l-6.5 6.5a1.3 1.3 0 0 1-1.9-1.9l5.9-5.8',
   mention: 'M13 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM13 7v3.8a1.9 1.9 0 0 0 3.8 0V10a6.8 6.8 0 1 0-2.7 5.4',
@@ -46,6 +47,7 @@ export const TRUST: Record<Trust, { name: string; about: string }> = {
   ask: { name: 'Ask first', about: 'Checks with you before changing files or running commands' },
   edits: { name: 'Edit freely', about: 'Changes files without asking. Still checks before most commands' },
   plan: { name: 'Plan only', about: 'Reads and plans. Changes nothing until you approve' },
+  anything: { name: 'Allow everything', about: 'Runs any command and changes any file on this computer without asking. Mistakes can’t always be undone' },
 };
 
 export const Badge = ({ trust }: { trust: Trust }) => <i className="badge"><Icon name={trust} size={12} /></i>;

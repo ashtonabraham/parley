@@ -2,7 +2,7 @@
 // Everything here must survive structured cloning and JSON.
 
 /** How much the agent may do without asking. Drives the color of your bubbles. */
-export type Trust = 'ask' | 'edits' | 'plan';
+export type Trust = 'ask' | 'edits' | 'plan' | 'anything';
 
 /** How hard the model thinks. 'default' leaves it to Claude Code. */
 export type Effort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';

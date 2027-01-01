@@ -63,8 +63,8 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
         <span className={`dot ${c.status === 'needs-you' ? 'needs' : c.unread && !selected ? 'unread' : ''}`} />
         <span className="face">
           <Globe color={c.color} working={c.status === 'working'} selected={selected} />
-          {/* "Ask first" is the usual, so it has none. The other two are always here, so they can grow and shrink. */}
-          {(['edits', 'plan'] as const).map((t) => <i key={t} className={`badge ${c.trust === t ? 'on' : ''}`} role="img" aria-label={TRUST[t].name} title={TRUST[t].name} aria-hidden={c.trust !== t}><Icon name={t} size={12} /></i>)}
+          {/* "Ask first" is the usual, so it has none. The others are always here, so they can grow and shrink. */}
+          {(['edits', 'plan', 'anything'] as const).map((t) => <i key={t} className={`badge ${c.trust === t ? 'on' : ''}`} role="img" aria-label={TRUST[t].name} title={TRUST[t].name} aria-hidden={c.trust !== t}><Icon name={t} size={12} /></i>)}
         </span>
         <span className="row-text">
           <span className="row-top">

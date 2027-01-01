@@ -119,6 +119,21 @@ test('until you send it, Claude can only look at files, whatever you’ve allowe
   assert.ok((await f.engine.items(f.id)).every((i) => i.kind !== 'ask'), 'without asking, because you’d allowed it');
 });
 
+test('allowing everything doesn’t let it start on anything but reading before you send', { skip }, async () => {
+  const f = await fresh();
+  await f.engine.setTrust(f.id, 'anything');
+  for (const [words, file] of [['make', 'made.txt'], ['write', 'written.txt']] as const) {
+    const wanted = path.join(f.cwd, file), message = `${words} ${wanted}`;
+    assert.equal(await f.engine.thinkAhead(f.id, message), 'started');
+    await soon('the model is asked', () => asked(message));
+    await a(1200);
+    assert.ok(!existsSync(wanted), `${file} waits for you`);
+    await say(f, message);
+    assert.ok(existsSync(wanted), 'and then goes ahead');
+  }
+  assert.ok((await f.engine.items(f.id)).every((i) => i.kind !== 'ask' && (i.kind !== 'note' || i.text.startsWith('Finished'))));
+});
+
 test('something you’d have to allow asks you once you’ve sent it, and not before', { skip }, async () => {
   const f = await fresh();
   const wanted = path.join(f.cwd, 'asked.txt');

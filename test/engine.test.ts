@@ -1,6 +1,6 @@
 // End to end: Parley's engine ↔ the real Claude Code CLI ↔ a scripted API.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { ParleyEngine } from '../src/core/engine.ts';
@@ -17,12 +17,19 @@ let n = 0;
 const tool = (name: string, input: object) => [{ type: 'tool_use', id: `toolu_${++n}`, name, input }];
 
 before(async () => {
-  mock = await startMock((_body: unknown, text: string, results: { content: unknown }[]) => {
+  mock = await startMock((body: unknown, text: string, results: { content: unknown }[]) => {
+    const said = JSON.stringify((body as { messages: unknown }).messages), made = /make a plan, then ([^\s"\\]+)/.exec(said); // It writes the plan to the file it's told about, and then asks you about it.
+    if (made) return [
+      tool('Write', { file_path: /\/[^\s"\\]+\.claude\/plans\/[^\s"\\]+\.md/.exec(said)?.[0], content: '1. Make a file.\n' }),
+      tool('ExitPlanMode', {}), tool('Bash', { command: `touch ${made[1]}`, description: 'Make a file' }),
+    ][said.split('"type":"tool_result"').length - 1] ?? [{ type: 'text', text: 'Made it.' }];
     if (results.length) return [{ type: 'text', text: `Got: ${JSON.stringify(results[0]!.content).slice(0, 200)}` }];
     const write = /write (\S+)/.exec(text);
     if (write) return [{ type: 'text', text: 'Writing it now.' }, ...tool('Write', { file_path: write[1], content: 'made by the agent\n' })];
     const look = /look inside (\S+)/.exec(text);
     if (look) return tool('Read', { file_path: look[1] });
+    const remove = /remove (\S+)/.exec(text);
+    if (remove) return tool('Bash', { command: `rm -rf ${remove[1]}`, description: 'Remove it' });
     if (text.includes('run a command')) return tool('Bash', { command: 'touch ran.txt', description: 'Make a file' });
     if (text.includes('which database')) return tool('AskUserQuestion', { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false, options: [{ label: 'SQLite', description: 'One file' }, { label: 'Postgres', description: 'A server' }] }] });
     if (text.includes('talk for ages')) return [{ type: 'text', text: 'blah '.repeat(4000) }];
@@ -97,6 +104,118 @@ test('saying no means it does not run, and the reason reaches the agent', { skip
   assert.ok(!existsSync(path.join(cwd, 'ran.txt')));
   assert.equal(last(items, 'tool').state, 'stopped');
   assert.match(last(items, 'agent').text, /use make instead/);
+});
+
+/** An engine whose Claude Code has these settings. */
+async function withSettings(settings: object, env = mockEnv(mock.url), dir = tempDir('data')): Promise<ParleyEngine> {
+  const folder = path.join(env.HOME!, '.claude');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, 'settings.json'), JSON.stringify(settings));
+  const other = new ParleyEngine({ dir, env, trash: async () => {}, command: claudePath!, spawnPty: () => { throw new Error('unused'); } });
+  await other.load();
+  return other;
+}
+const mode = async (id: string, of = engine) => (await of.list()).find((x) => x.id === id)!.trust;
+
+test('allowing everything runs commands and changes files anywhere without asking, in that conversation only', { skip }, async () => {
+  const [cwd, elsewhere] = [tempDir('proj'), tempDir('elsewhere')];
+  const c = await engine.create(cwd);
+  assert.equal(await mode(c.id), 'ask');
+  await engine.setTrust(c.id, 'anything');
+  await say(c.id, 'run a command');
+  await say(c.id, `write ${path.join(elsewhere, 'far.txt')}`);
+  const items = await say(c.id, `write ${path.join(cwd, '.git/config')}`);
+  assert.ok([path.join(cwd, 'ran.txt'), path.join(elsewhere, 'far.txt'), path.join(cwd, '.git/config')].every((f) => existsSync(f)));
+  assert.ok(items.every((i) => i.kind !== 'ask'));
+  assert.equal(last(items, 'user').trust, 'anything');
+
+  // It still has to ask about a question, and before it deletes the whole project.
+  const asked = await say(c.id, 'which database', 'needs-you');
+  const answered = until(c.id, 'idle');
+  await engine.answer(c.id, last(asked, 'question').id, { type: 'answers', answers: { 'Which database?': 'SQLite' } });
+  await answered;
+  const danger = last(await say(c.id, `remove ${cwd}`, 'needs-you'), 'ask');
+  const kept = until(c.id, 'idle');
+  await engine.answer(c.id, danger.id, { type: 'deny' });
+  await kept;
+  assert.ok(existsSync(path.join(cwd, 'ran.txt')));
+
+  // The next conversation asks first, and so does this one when you go back. Each was started so that it could have been allowed everything.
+  for (const [id, trust] of [[(await engine.create(tempDir('proj'))).id, 'ask'], [c.id, 'ask'], [c.id, 'edits'], [c.id, 'plan']] as const) {
+    await engine.setTrust(id, trust);
+    const ask = last(await say(id, `write ${path.join(elsewhere, `${trust}.txt`)}`, 'needs-you'), 'ask');
+    const done = until(id, 'idle');
+    await engine.answer(id, ask.id, { type: 'deny' });
+    await done;
+  }
+  assert.ok(['ask', 'edits', 'plan'].every((trust) => !existsSync(path.join(elsewhere, `${trust}.txt`))));
+});
+
+test('allowing everything while it waits for you lets it go ahead, unless it would have asked anyway', { skip }, async () => {
+  const cwd = tempDir('proj');
+  const c = await engine.create(cwd);
+  const ask = last(await say(c.id, 'run a command', 'needs-you'), 'ask');
+  const done = until(c.id, 'idle');
+  await engine.setTrust(c.id, 'anything');
+  await done;
+  assert.ok(existsSync(path.join(cwd, 'ran.txt')));
+  assert.equal((await engine.items(c.id)).find((i) => i.id === ask.id && i.kind === 'ask' && i.state === 'allowed')?.id, ask.id);
+
+  await Promise.all([`remove ${cwd}`, 'which database'].map(async (message) => {
+    const { id } = await engine.create(cwd);
+    await say(id, message, 'needs-you');
+    await engine.setTrust(id, 'anything');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal((await engine.list()).find((x) => x.id === id)!.status, 'needs-you', message);
+    const stopped = until(id, 'idle');
+    await engine.stop(id);
+    await stopped;
+  }));
+  assert.ok(existsSync(path.join(cwd, 'ran.txt')));
+});
+
+test('a plan made after allowing everything changes nothing until you approve it', { skip }, async () => {
+  const cwd = tempDir('proj'), file = path.join(cwd, 'planned.txt');
+  const c = await engine.create(cwd);
+  await engine.setTrust(c.id, 'anything');
+  await say(c.id, 'hello');
+  await engine.setTrust(c.id, 'plan');
+  const plan = last(await say(c.id, `make a plan, then ${file}`, 'needs-you'), 'plan');
+  assert.match(plan.plan, /Make a file/);
+  assert.ok(!existsSync(file));
+  const next = until(c.id, 'idle');
+  await engine.answer(c.id, plan.id, { type: 'allow' });
+  await next;
+  assert.ok(existsSync(file));
+  assert.equal(await mode(c.id), 'anything', 'then it goes back to what you’d chosen before the plan');
+});
+
+test('if your settings turn that off, Parley says so and keeps asking; your own rules count either way', { skip }, async () => {
+  const home = mockEnv(mock.url), data = tempDir('data');
+  const before = await withSettings({}, home, data);
+  const b = await before.create(tempDir('proj'));
+  await before.setTrust(b.id, 'anything');
+  await before.close();
+  const other = await withSettings({ permissions: { disableBypassPermissionsMode: 'disable' } }, home, data);
+  const a = await other.create(tempDir('proj'));
+  await say(a.id, 'hello', 'idle', other);
+  await other.setTrust(a.id, 'edits');
+  await assert.rejects(other.setTrust(a.id, 'anything'), /settings don’t let it/);
+  assert.equal(await mode(a.id, other), 'edits', 'it goes back to what it was');
+  // You may have chosen it before you changed your settings. Then you hear about it in the conversation.
+  assert.equal(await mode(b.id, other), 'anything');
+  const items = await say(b.id, 'run a command', 'needs-you', other);
+  assert.match(last(items, 'note').text, /settings don’t let it/);
+  assert.equal(await mode(b.id, other), 'ask');
+  await other.close();
+
+  const ruled = await withSettings({ permissions: { deny: ['Bash(touch:*)'], ask: ['Write'] } });
+  const c = await ruled.create(tempDir('proj'));
+  await ruled.setTrust(c.id, 'anything');
+  await say(c.id, 'run a command', 'idle', ruled);
+  assert.ok(!existsSync(path.join(c.cwd, 'ran.txt')), 'denied');
+  await say(c.id, `write ${path.join(c.cwd, 'asked.txt')}`, 'needs-you', ruled);
+  await ruled.close();
 });
 
 test('"always" for edits moves the conversation to auto-accept', { skip }, async () => {

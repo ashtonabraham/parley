@@ -22,15 +22,17 @@ export type AgentEvent =
   | { type: 'text'; key: string; text: string }
   | { type: 'tool'; id: string; tool: string; input: Record<string, unknown> }
   | { type: 'tool-result'; id: string; ok: boolean; output: string }
-  | { type: 'ask'; requestId: string; toolId: string; tool: string; input: Record<string, unknown>; suggestions?: unknown[] }
+  /** `insists` if it would ask whatever the mode: you have a rule to be asked, or it's too dangerous, like deleting your home folder. */
+  | { type: 'ask'; requestId: string; toolId: string; tool: string; input: Record<string, unknown>; suggestions?: unknown[]; insists: boolean }
   | { type: 'ask-cancelled'; requestId: string }
-  | { type: 'trust'; trust: Trust }
+  /** `refused` if it was started to allow everything and your settings don't let it. */
+  | { type: 'trust'; trust: Trust; refused?: boolean }
   | { type: 'hook' }
   | { type: 'turn-end'; ok: boolean; durationMs: number; problem?: 'signed-out' | 'lost-session' | 'error'; message?: string }
   | { type: 'exit'; code: number | null; stderr: string };
 
-const MODES: Record<Trust, string> = { ask: 'default', edits: 'acceptEdits', plan: 'plan' };
-const TRUST: Record<string, Trust> = { default: 'ask', acceptEdits: 'edits', plan: 'plan' };
+const MODES: Record<Trust, string> = { ask: 'default', edits: 'acceptEdits', plan: 'plan', anything: 'bypassPermissions' };
+const TRUST: Record<string, Trust> = { default: 'ask', acceptEdits: 'edits', plan: 'plan', bypassPermissions: 'anything' };
 
 /** All a gated agent may do. They only look at files. */
 const LOOKING = new Set(['Read', 'Glob', 'Grep']);
@@ -72,6 +74,8 @@ export class Agent {
   /** Claude Code has shown that it asks us first. */
   private guarded = false;
   private first: string;
+  /** The mode it was started with, until it has confirmed it or you've chosen another. */
+  private starting: Trust | null;
   private left = (): void => {};
   /** Once its process has ended. */
   readonly gone = new Promise<void>((done) => { this.left = done; });
@@ -86,6 +90,7 @@ export class Agent {
       '--include-partial-messages',
       '--permission-prompt-tool', 'stdio',
       '--permission-mode', MODES[opts.trust],
+      '--allow-dangerously-skip-permissions', // Lets you choose "Allow everything" later on. By itself it allows nothing: the other modes ask as they always do.
     ];
     if (opts.model !== 'default') args.push('--model', opts.model);
     if (opts.effort !== 'default') args.push('--effort', opts.effort);
@@ -101,6 +106,7 @@ export class Agent {
     this.child.stderr.on('data', (d: Buffer) => { this.stderr = (this.stderr + d).slice(-4000); });
     readLines(this.child.stdout, (line) => this.receive(line));
 
+    this.starting = opts.trust;
     // Claude Code asks this before every tool, whatever your settings or the mode allow. If it gets no answer, the tool doesn't run.
     if (opts.gated) this.held = [];
     const hooks = { UserPromptSubmit: [{ hookCallbackIds: ['gate'] }], PreToolUse: [{ hookCallbackIds: ['gate'], timeout: 600 }] };
@@ -113,7 +119,11 @@ export class Agent {
   }
 
   interrupt(): void { this.interrupted = true; this.request({ subtype: 'interrupt' }); }
-  setTrust(trust: Trust): void { this.request({ subtype: 'set_permission_mode', mode: MODES[trust] }); }
+  /** False if Claude Code won't have it, which your settings can decide about allowing everything. */
+  async setTrust(trust: Trust): Promise<boolean> {
+    this.starting = null;
+    return (await this.ask({ subtype: 'set_permission_mode', mode: MODES[trust] }, 5000)) !== null;
+  }
   setModel(model: string): void { this.request({ subtype: 'set_model', model }); }
 
   /** Every folder besides the project that may be used from now on. It's the same as starting with them. */
@@ -226,7 +236,8 @@ export class Agent {
     }
     // Claude Code can change its own mode, e.g. leaving plan mode once a plan is approved.
     const trust = TRUST[msg.permissionMode];
-    if (trust) this.emit({ type: 'trust', trust });
+    if (trust) this.emit({ type: 'trust', trust, refused: this.starting === 'anything' && trust !== 'anything' });
+    if (trust) this.starting = null;
   }
 
   private onStream(ev: Json): void {
@@ -283,7 +294,7 @@ export class Agent {
   private onRequest(msg: Json): void {
     const r = msg.request;
     if (r.subtype === 'can_use_tool') {
-      this.emit({ type: 'ask', requestId: msg.request_id, toolId: r.tool_use_id, tool: r.tool_name, input: r.input ?? {}, suggestions: r.permission_suggestions });
+      this.emit({ type: 'ask', requestId: msg.request_id, toolId: r.tool_use_id, tool: r.tool_name, input: r.input ?? {}, suggestions: r.permission_suggestions, insists: ['rule', 'safetyCheck'].includes(r.decision_reason_type) });
     } else if (r.subtype === 'hook_callback') {
       const { hook_event_name: event, tool_name: tool } = r.input ?? {};
       const go = (): void => this.respond(msg.request_id, {});
