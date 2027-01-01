@@ -1728,4 +1728,45 @@ test('Claude can start before you send: off unless you turn it on, once you paus
   await page.reload();
 });
 
+test('deleting the conversation you’re in takes you to the one that takes its place', { skip }, async () => {
+  const ids = () => page.locator('.row').evaluateAll((all) => all.map((e) => (e as HTMLElement).dataset.id!));
+  const row = (id: string) => page.locator(`.row[data-id="${id}"]`);
+  const at = (id: string) => row(id).evaluate((e) => e.getBoundingClientRect().top);
+  const open = async (id: string) => { await row(id).locator('.row-main').click(); await page.locator(`.row.selected[data-id="${id}"]`).waitFor(); };
+  const remove = async (id: string) => {
+    await row(id).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await row(id).waitFor({ state: 'detached' });
+    return (await page.locator('.row.selected').getAttribute('data-id'))!;
+  };
+  for (let i = 0; i < 6; i++) await another();
+  const [a, b, c, d, e, f] = await ids() as [string, string, string, string, string, string];
+
+  await open(b);
+  const place = await at(b);
+  assert.equal(await remove(b), c, 'the one below');
+  assert.equal(await at(c), place, 'so the colored box stays where it is');
+  assert.equal(await remove(a), c, 'deleting another one leaves you where you are');
+
+  // In a search it's the next one you found, and once there are none it's the next in the whole list.
+  await page.evaluate(async ([c, e]) => { await window.parley.engine.rename(c!, 'Kiwi one'); await window.parley.engine.rename(e!, 'Kiwi two'); }, [c, e]);
+  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('searchbox').fill('kiwi');
+  await row(d).waitFor({ state: 'detached' });
+  assert.deepEqual(await ids(), [c, e]);
+  assert.equal(await remove(c), e);
+  await row(e).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByText('Nothing matches “kiwi”').waitFor();
+  await page.getByRole('searchbox').press('Escape');
+  await page.locator(`.row.selected[data-id="${f}"]`).waitFor();
+
+  // The last one has none below it.
+  const all = await ids(), [above, last] = all.slice(-2) as [string, string];
+  await open(last);
+  assert.equal(await remove(last), above);
+});
+
 test('nothing went wrong in the console along the way', { skip }, () => { assert.deepEqual(problems, []); });

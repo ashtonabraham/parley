@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { projectName } from './bits.tsx';
 import { settle, slide } from './slide.ts';
 import type { Bridge, Changes, Conversation, Engine, Health, Item, ModelOption, SlashCommand, TerminalInfo, Upload } from '../shared/types.ts';
 
@@ -19,6 +20,8 @@ export interface State {
   selected: string | null;
   /** The one project whose conversations are listed, by its folder. Null for all of them. */
   project: string | null;
+  /** What you're searching the list for. */
+  query: string;
   /** Whether the list of conversations is on show. */
   sidebar: boolean;
   /** Open panels, by conversation, in the order you opened them, which is how they stack. */
@@ -57,7 +60,7 @@ function savedEarly(): boolean { try { return localStorage.getItem('early') === 
 function savedSidebar(): boolean { try { return localStorage.getItem('sidebar') !== 'hidden'; } catch { return true; } }
 
 let state: State = {
-  ready: false, health: null, conversations: [], items: {}, selected: null, project: null, sidebar: savedSidebar(), panels: savedPanels(), leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
+  ready: false, health: null, conversations: [], items: {}, selected: null, project: null, query: '', sidebar: savedSidebar(), panels: savedPanels(), leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
   servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null, early: savedEarly(), started: null,
 };
 const listeners = new Set<() => void>();
@@ -99,11 +102,15 @@ window.parley.onEvent((e) => {
       break;
     }
     case 'removed': {
+      // You go to the one that takes its place in the list you're looking at: the one below, or above if it was last.
+      // If that leaves nothing in a search or a project, it's the one that takes its place in the next wider list.
+      const near = (all: Conversation[]): Conversation | undefined => { const i = all.findIndex((c) => c.id === e.id); return i < 0 ? undefined : all[i + 1] ?? all[i - 1]; };
+      const next = near(found(state)) ?? near(listed(state)) ?? near(state.conversations);
       const conversations = state.conversations.filter((c) => c.id !== e.id);
       const { [e.id]: _gone, ...items } = state.items;
       setState({ conversations, items });
       if (!listed(state).length) setState({ project: null });
-      if (state.selected === e.id) void select(listed(state)[0]?.id ?? null);
+      if (state.selected === e.id) void select(next?.id ?? null);
       setPanels(e.id, []);
       break;
     }
@@ -161,6 +168,11 @@ export async function start(): Promise<void> {
 
 /** The conversations in the list, latest first. */
 export const listed = ({ conversations, project }: Pick<State, 'conversations' | 'project'>): Conversation[] => (project === null ? conversations : conversations.filter((c) => c.cwd === project));
+/** Those of them that match what you're searching for. */
+export function found(s: Pick<State, 'conversations' | 'project' | 'query'>): Conversation[] {
+  const q = s.query.trim().toLowerCase();
+  return q ? listed(s).filter((c) => `${c.title} ${projectName(c.cwd)} ${c.preview}`.toLowerCase().includes(q)) : listed(s);
+}
 
 export async function select(id: string | null): Promise<void> {
   const hidden = id !== null && !listed(state).some((c) => c.id === id); // You always see the one you're in.

@@ -4,7 +4,7 @@ import type { Conversation } from '../shared/types.ts';
 import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, stillness, TRUST, type MenuOption } from './bits.tsx';
 import { playSnap, warmUp } from './snap.ts';
 import { COLORS, globeColor } from './globe.ts';
-import { attempt, engine, listed, newConversation, select, setState, shell, useStore } from './store.ts';
+import { attempt, engine, found, newConversation, select, setState, shell, useStore } from './store.ts';
 import { SunMoon } from './SunMoon.tsx';
 import { switchTheme, useDark } from './theme.ts';
 
@@ -225,7 +225,8 @@ function ProjectFilter({ late, onPick }: { late: boolean; onPick: (project: stri
 export function Sidebar() {
   const conversations = useStore((s) => s.conversations);
   const selected = useStore((s) => s.selected);
-  const [query, setQuery] = useState('');
+  const query = useStore((s) => s.query);
+  const setQuery = (query: string): void => setState({ query });
   const [searching, setSearching] = useState(false);
   const open = useStore((s) => s.sidebar);
   const field = useRef<HTMLInputElement>(null);
@@ -234,10 +235,9 @@ export function Sidebar() {
   const project = useStore((s) => s.project);
   const late = useRef(false);
   useEffect(() => { late.current = true; }, []);
-  const mine = useMemo(() => listed({ conversations, project }), [conversations, project]);
-  const q = query.trim().toLowerCase();
+  const shown = useMemo(() => found({ conversations, project, query }), [conversations, project, query]);
+  const q = query.trim();
   useArrivals(list, conversations, !!q);
-  const shown = q ? mine.filter((c) => `${c.title} ${projectName(c.cwd)} ${c.preview}`.toLowerCase().includes(q)) : mine;
   return (
     <nav className="sidebar" aria-label="Conversations" inert={!open}>
       <div className="sidebar-top drag">
