@@ -1,24 +1,29 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
-import { Icon, threadTime } from './bits.tsx';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { AgentItem, AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
+import { FOLDER } from '../shared/types.ts';
+import { Icon, stillness, threadTime, TRUST } from './bits.tsx';
+import { Bubble, growing, isShowing, nowShowing, Picture, pull, Reply, since } from './Bubble.tsx';
+import { Card } from './Card.tsx';
 import { highlight, languageOf, Markdown } from './markdown.tsx';
-import { Dots } from './Sidebar.tsx';
 import { attempt, engine, runInTerminal, useStore } from './store.ts';
 
 // ── Shaping ──────────────────────────────────────────────────────────────────
 
 type Block = { type: 'item'; item: Exclude<Item, ToolItem>; tail: boolean } | { type: 'work'; id: string; tools: ToolItem[] } | { type: 'time'; id: string; at: number };
 
+const settled = (b: Block): boolean => b.type === 'item' && b.item.kind === 'ask' && b.item.state !== 'pending';
+const NOBODY: ReadonlySet<string> = new Set();
+
 /** Fold runs of tool calls into one strip, add time breaks, and decide which bubbles get tails. */
-export function arrange(items: Item[]): Block[] {
+export function arrange(items: Item[], leaving = NOBODY): Block[] {
   const out: Block[] = [];
   let lastAt = 0;
   for (const item of items) {
-    // Once settled, a request is told by its tool step instead.
-    if (item.kind === 'ask' && item.state !== 'pending') continue;
+    // Once settled, a request is told by its tool step instead. It's only there until it has folded away.
+    if (item.kind === 'ask' && item.state !== 'pending') { if (leaving.has(item.id)) out.push({ type: 'item', item, tail: true }); continue; }
     if (item.at - lastAt > 20 * 60_000 && item.kind === 'user') out.push({ type: 'time', id: `time-${item.id}`, at: item.at });
     lastAt = item.at;
-    const prev = out.at(-1);
+    const prev = out.findLast((b) => !settled(b));
     if (item.kind === 'tool') {
       if (prev?.type === 'work') prev.tools.push(item); else out.push({ type: 'work', id: `work-${item.id}`, tools: [item] });
       continue;
@@ -93,14 +98,14 @@ function Work({ tools, asking }: { tools: ToolItem[]; asking: Set<string> }) {
   );
 }
 
-const Bubble = memo(function Bubble({ item, tail }: { item: UserItem; tail: boolean }) {
+const Sent = memo(function Sent({ id, item, tail }: { id: string; item: UserItem; tail: boolean }) {
   const images = item.attachments.filter((a) => a.thumb);
   const files = item.attachments.filter((a) => !a.thumb);
   return (
-    <div className={`mine trust-${item.trust}`}>
-      {images.map((a) => <img key={a.path} className="shot" src={a.thumb} alt={a.name} />)}
-      {files.map((a) => <div key={a.path} className="bubble file"><Icon name="file" /> {a.name}</div>)}
-      {item.text && <div className={`bubble ${tail ? 'tail' : ''}`}>{item.text}</div>}
+    <div className="mine" title={`Sent with “${TRUST[item.trust].name}”`}>
+      {images.map((a) => <Picture key={a.path} conversation={id} src={a.thumb} alt={a.name} />)}
+      {files.map((a) => <Bubble key={a.path} mine conversation={id} className="file" says={a.name}><Icon name={a.mime === FOLDER ? 'folder' : 'file'} /> {a.name}</Bubble>)}
+      {item.text && <Bubble mine conversation={id} className={tail ? 'tail' : ''} says={item.text}>{item.text}</Bubble>}
     </div>
   );
 });
@@ -112,10 +117,6 @@ function Edit({ item }: { item: AskItem }) {
     <div key={type + i} className={`line ${type}`}><span className="sign">{type === 'add' ? '+' : '−'}</span><code dangerouslySetInnerHTML={{ __html: highlight(l, lang) || ' ' }} /></div>
   )) : null);
   return <div className="diff ask-diff" tabIndex={0} aria-label="Proposed change">{lines(before, 'del')}{lines(after, 'add')}</div>;
-}
-
-function Card({ children, title }: { children: ReactNode; title: string }) {
-  return <section className="card" aria-label={title}>{children}</section>;
 }
 
 /** "No" with room to say what you want instead. */
@@ -132,10 +133,10 @@ function Refuse({ id, askId, label = 'No' }: { id: string; askId: string; label?
   );
 }
 
-function Ask({ id, item }: { id: string; item: AskItem }) {
+function Ask({ id, item, onGone }: { id: string; item: AskItem; onGone: (id: string) => void }) {
   const answer = (type: 'allow' | 'always') => void attempt(engine.answer(id, item.id, { type }));
   return (
-    <Card title={item.label}>
+    <Card conversation={id} title={item.label} answered={item.state !== 'pending'} onGone={() => onGone(item.id)}>
       <h3>{item.label}</h3>
       {item.detail && <pre className="ask-detail">{item.detail}</pre>}
       {item.edit && <Edit item={item} />}
@@ -150,7 +151,7 @@ function Ask({ id, item }: { id: string; item: AskItem }) {
 
 function Plan({ id, item }: { id: string; item: PlanItem }) {
   return (
-    <Card title="Plan">
+    <Card conversation={id} title="Plan">
       <Markdown text={item.plan || 'The plan is empty.'} />
       {item.state === 'pending' ? (
         <div className="actions">
@@ -165,14 +166,8 @@ function Plan({ id, item }: { id: string; item: PlanItem }) {
 function Questions({ id, item }: { id: string; item: QuestionItem }) {
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
-  if (item.state !== 'pending') {
-    return (
-      <>
-        <div className="theirs"><div className="bubble tail">{item.questions.map((q) => <p key={q.question}>{q.question}</p>)}</div></div>
-        {item.answers && <div className={`mine trust-${item.trust ?? 'ask'}`}><div className="bubble tail">{Object.values(item.answers).join('\n')}</div></div>}
-      </>
-    );
-  }
+  const answered = item.state !== 'pending';
+  const [open, setOpen] = useState(!answered); // Until it has folded away.
   const answerFor = (q: string) => [...(picked[q] ?? []), other[q]?.trim()].filter(Boolean).join(', ');
   const complete = item.questions.every((q) => answerFor(q.question));
   const send = (answers: Record<string, string>) => void attempt(engine.answer(id, item.id, { type: 'answers', answers }));
@@ -182,8 +177,8 @@ function Questions({ id, item }: { id: string; item: QuestionItem }) {
     const now = picked[q] ?? [];
     setPicked({ ...picked, [q]: multi ? (now.includes(label) ? now.filter((l) => l !== label) : [...now, label]) : [label] });
   };
-  return (
-    <Card title="Question">
+  return (<>
+    {open && <Card conversation={id} title="Question" answered={answered} onGone={() => setOpen(false)}>
       <form onSubmit={(e) => { e.preventDefault(); if (complete) send(Object.fromEntries(item.questions.map((q) => [q.question, answerFor(q.question)]))); }}>
         {item.questions.map((q) => (
           <fieldset key={q.question}>
@@ -196,15 +191,16 @@ function Questions({ id, item }: { id: string; item: QuestionItem }) {
         ))}
         {(!quick || complete) && <div className="actions"><button type="submit" className="btn primary" disabled={!complete}>Send answer{item.questions.length > 1 ? 's' : ''}</button></div>}
       </form>
-    </Card>
-  );
+    </Card>}
+    {answered && <div className="theirs"><Bubble conversation={id} className="tail" says={item.id}>{item.questions.map((q) => <p key={q.question}>{q.question}</p>)}</Bubble></div>}
+    {answered && item.answers && <div className="mine" title={item.trust && `Sent with “${TRUST[item.trust].name}”`}><Bubble mine conversation={id} className="tail" says={item.id}>{Object.values(item.answers).join('\n')}</Bubble></div>}
+  </>);
 }
 
-function View({ id, item, tail }: { id: string; item: Exclude<Item, ToolItem>; tail: boolean }) {
+function View({ id, item, tail, onGone }: { id: string; item: Exclude<Item, ToolItem | AgentItem>; tail: boolean; onGone: (id: string) => void }) {
   switch (item.kind) {
-    case 'user': return <Bubble item={item} tail={tail} />;
-    case 'agent': return <div className="theirs"><div className={`bubble ${tail ? 'tail' : ''}`}><Markdown text={item.text} /></div></div>;
-    case 'ask': return <Ask id={id} item={item} />;
+    case 'user': return <Sent id={id} item={item} tail={tail} />;
+    case 'ask': return <Ask id={id} item={item} onGone={onGone} />;
     case 'plan': return <Plan id={id} item={item} />;
     case 'question': return <Questions id={id} item={item} />;
     case 'note': return (
@@ -221,53 +217,100 @@ const NONE: Item[] = [];
 
 export function Thread({ conversation: c }: { conversation: Conversation }) {
   const items = useStore((s) => s.items[c.id]) ?? NONE;
-  const blocks = useMemo(() => arrange(items), [items]);
+  /** The requests that were up when you last looked. Once answered, each stays until it has folded away. */
+  const [up, setUp] = useState(NOBODY);
+  const gone = useCallback((ask: string) => { setUp((was) => new Set([...was].filter((x) => x !== ask))); }, []);
+  const blocks = useMemo(() => arrange(items, up), [items, up]);
   const asking = useMemo(() => new Set(items.flatMap((i) => (i.kind === 'ask' && i.state === 'pending' ? [i.id.replace(/^ask-/, '')] : []))), [items]);
   const box = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
-  const [away, setAway] = useState(false);
+  const [back, setBack] = useState(false);
 
   // Follow new messages only while you are at the bottom. Reading back is never interrupted.
   const lastTop = useRef(0);
-  const toEnd = () => { const el = box.current; if (el) { el.scrollTop = el.scrollHeight; lastTop.current = el.scrollTop; } };
-  const follow = () => {
-    // New text can land after you scroll up but before the scroll event does, so check where we really are.
-    const el = box.current!;
-    if (el.scrollTop < lastTop.current - 4 && el.scrollHeight - el.scrollTop - el.clientHeight > 60) pinned.current = false;
-    if (pinned.current) toEnd();
+  /** How far the end is from what you see. New messages add to it, and then it glides to nothing. */
+  const away = useRef({ now: 0, speed: 0, to: 0, frame: 0, last: 0 }).current;
+  const toGo = () => { const el = box.current!; return el.scrollHeight - el.clientHeight - el.scrollTop; };
+  const stop = () => { cancelAnimationFrame(away.frame); away.frame = away.now = away.speed = 0; };
+  const place = () => { const el = box.current!; el.scrollTop = el.scrollHeight - el.clientHeight - away.now; lastTop.current = el.scrollTop; };
+  /** New text can land after you scroll up but before the scroll event does, so check where we really are. */
+  const moved = (by: number, spare: number) => box.current!.scrollTop < lastTop.current - by && toGo() > away.now + spare;
+  const step = (time: number) => {
+    away.frame = 0;
+    if (!pinned.current || moved(1, 1)) { stop(); return; }
+    pull(away, 13, since(away.last, time));
+    away.last = time;
+    if (away.now < 0.5 && Math.abs(away.speed) < 12) stop(); else away.frame = requestAnimationFrame(step);
+    place();
   };
-  useLayoutEffect(() => { if (items.at(-1)?.kind === 'user') { pinned.current = true; toEnd(); } else follow(); }, [items, c.status]);
-  useLayoutEffect(() => { pinned.current = true; setAway(false); toEnd(); }, [c.id]);
+  const toEnd = (how: 'glide' | 'at once') => {
+    if (how === 'at once' || stillness.matches || document.hidden) { stop(); place(); return; }
+    away.now = Math.min(Math.max(toGo(), 0), box.current!.clientHeight); // From far away, only the last stretch.
+    if (away.now >= 0.5 && !away.frame) { away.last = performance.now(); away.frame = requestAnimationFrame(step); }
+    place();
+  };
+  useLayoutEffect(() => {
+    const waiting = items.filter((i) => i.kind === 'ask' && i.state === 'pending').map((i) => i.id);
+    if (!isShowing(c.id)) setUp(new Set(waiting)); else if (waiting.length) setUp((was) => (waiting.every((x) => was.has(x)) ? was : new Set([...was, ...waiting])));
+  }, [items, c.id]);
+  useLayoutEffect(() => {
+    if (!isShowing(c.id)) { pinned.current = true; setBack(false); toEnd('at once'); return; }
+    if (items.at(-1)?.kind === 'user') pinned.current = true; else if (moved(4, 60)) pinned.current = false;
+    if (pinned.current) toEnd('glide');
+  }, [items, c.status, c.id]);
+  const loaded = useStore((s) => s.items[c.id] !== undefined);
+  useLayoutEffect(() => { if (loaded) nowShowing(c.id); return () => { nowShowing(null); }; }, [c.id, loaded]);
   useEffect(() => {
-    const watch = new ResizeObserver(follow);
-    watch.observe(box.current!);
-    watch.observe(box.current!.firstElementChild!); // Images take up room only once they've loaded.
-    return () => watch.disconnect();
+    const el = box.current!, inner = el.firstElementChild!;
+    let shape = '';
+    const watch = new ResizeObserver(() => {
+      const was = shape;
+      shape = `${el.clientWidth} ${el.clientHeight}`;
+      if (moved(4, 60)) pinned.current = false;
+      if (!pinned.current) return;
+      // A bubble that's growing and a window that's changing shape are smooth already, so stay right with them. Something like a picture that has just loaded isn't.
+      if (!growing.size && shape === was) { toEnd('glide'); return; }
+      away.now = Math.max(Math.min(away.now, toGo()), 0); // The message box shrinking makes room, so there's less far to go.
+      place();
+    });
+    watch.observe(el);
+    watch.observe(inner);
+    return () => { watch.disconnect(); stop(); };
   }, []);
 
   const last = items.at(-1);
-  const typing = c.status === 'working' && !(last?.kind === 'agent' && last.streaming) && !(last?.kind === 'tool' && last.state === 'running');
+  const busy = c.status === 'working' && !(last?.kind === 'agent' && last.streaming) && !(last?.kind === 'tool' && last.state === 'running');
+  // It's still "working" for a moment after its last words. Only show the dots if there turns out to be more.
+  const said = busy && last?.kind === 'agent' ? last.id : null;
+  const [more, setMore] = useState<string | null>(null);
+  useEffect(() => { if (said) { const t = setTimeout(() => { setMore(said); }, 600); return () => clearTimeout(t); } }, [said]);
+  const typing = busy && (!said || more === said);
+  let replies = 0;
 
   return (
     <div className="thread-wrap">
       <div className="thread" ref={box} tabIndex={-1} role="log" aria-live="off" aria-label="Messages"
+        onWheel={(e) => { if (e.deltaY < 0) { cancelAnimationFrame(away.frame); away.frame = away.speed = 0; } }}
         onScroll={(e) => {
           const el = e.currentTarget;
           if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) { pinned.current = true; lastTop.current = el.scrollTop; }
           else if (el.scrollTop < lastTop.current - 4) pinned.current = false; // You moved, rather than the text growing.
-          setAway(!pinned.current);
+          setBack(!pinned.current);
         }}>
         <div className="thread-inner">
-          {!items.length && <div className="hello"><h2>What should we work on?</h2><p>Your messages go to Claude Code, working in <code>{c.cwd}</code>. Drop in files or paste a screenshot any time.</p></div>}
-          {blocks.map((b) => {
+          {!items.length && <div className="hello"><h2>What should we build?</h2><p>Your messages go to Claude Code, working in <code>{c.cwd}</code>. Drop in files or paste a screenshot any time.</p></div>}
+          {[...blocks, ...(typing ? ['typing' as const] : [])].map((b, i) => {
+            // Replies are told apart by their number, so that the dots and the words that take their place are one and the same bubble.
+            if (b === 'typing') return <Reply key={`${c.id}-${replies}`} conversation={c.id} text="" tail />;
             if (b.type === 'time') { const t = threadTime(b.at); return <p key={b.id} className="time"><b>{t.day}</b> {t.time}</p>; }
             if (b.type === 'work') return <Work key={b.id} tools={b.tools} asking={asking} />;
-            return <View key={b.item.id} id={c.id} item={b.item} tail={b.tail} />;
+            const { item, tail } = b;
+            if (item.kind === 'agent') return <Reply key={`${c.id}-${replies++}`} conversation={c.id} text={item.text} tail={tail && !(typing && i === blocks.length - 1)} />;
+            return <View key={item.id} id={c.id} item={item} tail={tail} onGone={gone} />;
           })}
-          {typing && <div className="theirs"><div className="bubble tail typing"><Dots /></div></div>}
         </div>
       </div>
-      {away && <button type="button" className="to-end" aria-label="Jump to latest" title="Jump to latest" onClick={() => { pinned.current = true; toEnd(); }}><Icon name="down" size={18} /></button>}
+      {back && <button type="button" className="to-end" aria-label="Jump to latest" title="Jump to latest" onClick={() => { pinned.current = true; toEnd('glide'); }}><Icon name="down" size={18} /></button>}
       <p className="sr-only" role="status">{c.status === 'working' ? 'Working' : c.status === 'needs-you' ? 'Needs your answer' : last?.kind === 'note' ? last.text : ''}</p>
     </div>
   );

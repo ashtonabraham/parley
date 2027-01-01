@@ -1,10 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, shell, systemPreferences, type IpcMainInvokeEvent, type MediaAccessPermissionRequest, type MenuItemConstructorOptions } from 'electron';
+import { execFile } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ParleyEngine } from '../core/engine.ts';
 import { loginPath } from '../core/locate.ts';
 import { ENGINE_METHODS, THEMES, type Conversation, type Engine, type EngineEvent, type Theme } from '../shared/types.ts';
+import { allowMicrophone } from './microphone.ts';
 import { spawnPty } from './pty.ts';
+import { Speech } from './speech.ts';
 
 app.setName('Parley');
 
@@ -31,6 +34,8 @@ const starting = (async () => {
   return e;
 })();
 
+const speech = new Speech({ dir: path.join(app.getPath('userData'), 'speech', 'whisper-small'), worker: path.join(__dirname, 'listener.cjs'), fetch: (url, init) => net.fetch(url, init) });
+
 // ── Window ───────────────────────────────────────────────────────────────────
 
 function createWindow(): void {
@@ -48,7 +53,11 @@ function createWindow(): void {
   // The window only ever shows Parley. Links open in the browser; previews live in a sandboxed frame.
   win.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  win.webContents.session.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+  // The microphone is for Parley's own page. Nothing gets the camera, and a preview gets neither.
+  win.webContents.session.setPermissionRequestHandler((wc, permission, done, details) => {
+    const { mediaTypes = [] } = details as MediaAccessPermissionRequest;
+    done(permission === 'media' && wc === win?.webContents && details.isMainFrame && mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio'));
+  });
   void win.loadFile(path.join(__dirname, 'ui/index.html'));
 }
 
@@ -57,11 +66,12 @@ const settingsFile = (): string => path.join(app.getPath('userData'), 'settings.
 function savedTheme(): Theme {
   try { const { theme } = JSON.parse(readFileSync(settingsFile(), 'utf8')); return THEMES.includes(theme) ? theme : 'system'; } catch { return 'system'; }
 }
-function setTheme(theme: Theme): void {
+function setTheme(theme: Theme): boolean {
   if (!THEMES.includes(theme)) throw new Error('Unknown theme');
   nativeTheme.themeSource = theme;
   writeFileSync(`${settingsFile()}.tmp`, JSON.stringify({ theme }));
   renameSync(`${settingsFile()}.tmp`, settingsFile());
+  return nativeTheme.shouldUseDarkColors;
 }
 
 function openExternal(url: string): void { if (/^https?:\/\//i.test(url)) void shell.openExternal(url); }
@@ -83,13 +93,22 @@ handle('engine', async (method: keyof Engine, args: unknown[]) => {
   const target = (await starting) as unknown as Record<string, (...a: unknown[]) => unknown>;
   return target[method]!(...args);
 });
-handle('pick-folder', async () => {
-  const res = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Open', message: 'Choose the project you want to work on' });
+handle('pick-folder', async (purpose?: 'project' | 'add') => {
+  const words = purpose === 'add' ? { buttonLabel: 'Add', message: 'Choose a folder Claude can use in this conversation, along with the project' } : { buttonLabel: 'Open', message: 'Choose the project you want to work on' };
+  const res = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'], ...words });
   return res.filePaths[0] ?? null;
 });
 handle('open-external', openExternal);
-handle('theme', () => nativeTheme.themeSource);
 handle('set-theme', setTheme);
+handle('allow-microphone', () => allowMicrophone({
+  status: () => systemPreferences.getMediaAccessStatus('microphone'),
+  ask: () => systemPreferences.askForMediaAccess('microphone'),
+  forget: () => new Promise((done) => { execFile('/usr/bin/tccutil', ['reset', 'Microphone', app.isPackaged ? 'app.parley.desktop' : 'app.parley.dev'], done); }), // The second name is from scripts/start.mjs.
+  openSettings: () => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'),
+}));
+handle('ready-speech', () => speech.ready());
+handle('speech-progress', () => speech.progress);
+handle('write-down', (audio: Float32Array) => speech.write(audio, app.getPreferredSystemLanguages()[0] ?? 'en'));
 handle('capture', async (r: Electron.Rectangle) => (await win!.webContents.capturePage({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) })).toPNG().toString('base64'));
 
 const known = new Map<string, Conversation['status']>();
@@ -118,15 +137,15 @@ function buildMenu(): void {
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
     { label: 'File', submenu: [cmd('New Conversation', 'CmdOrCtrl+N', 'new'), { type: 'separator' }, { role: 'close' }] },
     { role: 'editMenu' },
-    { label: 'Conversation', submenu: [cmd('Find…', 'CmdOrCtrl+K', 'find'), cmd('Stop', 'CmdOrCtrl+.', 'stop'), { type: 'separator' }, cmd('Previous', 'CmdOrCtrl+Shift+[', 'previous'), cmd('Next', 'CmdOrCtrl+Shift+]', 'next')] },
-    { label: 'View', submenu: [cmd('Changes', 'CmdOrCtrl+1', 'changes'), cmd('Terminal', 'CmdOrCtrl+2', 'terminal'), cmd('Preview', 'CmdOrCtrl+3', 'preview'), cmd('All Panels', 'CmdOrCtrl+0', 'all'), { type: 'separator' }, { role: 'resetZoom', accelerator: 'CmdOrCtrl+Alt+0' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
+    { label: 'Conversation', submenu: [cmd('Find…', 'CmdOrCtrl+K', 'find'), cmd('Stop', 'CmdOrCtrl+.', 'stop'), ...(process.platform === 'darwin' ? [cmd('Dictate', 'Cmd+D', 'dictate')] : []), { type: 'separator' }, cmd('Previous', 'CmdOrCtrl+Shift+[', 'previous'), cmd('Next', 'CmdOrCtrl+Shift+]', 'next')] },
+    { label: 'View', submenu: [cmd('Changes', 'CmdOrCtrl+1', 'changes'), cmd('Terminal', 'CmdOrCtrl+2', 'terminal'), cmd('Preview', 'CmdOrCtrl+3', 'preview'), cmd('All Panels', 'CmdOrCtrl+0', 'all'), { type: 'separator' }, cmd('Show or Hide Sidebar', 'CmdOrCtrl+B', 'sidebar'), { label: 'Match System Light or Dark', click: () => { if (win) win.webContents.send('command', 'match'); else setTheme('system'); } }, { type: 'separator' }, { role: 'resetZoom', accelerator: 'CmdOrCtrl+Alt+0' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
     { role: 'windowMenu' },
   ]));
 }
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 
-void app.whenReady().then(() => { nativeTheme.themeSource = savedTheme(); buildMenu(); createWindow(); });
+void app.whenReady().then(() => { nativeTheme.themeSource = savedTheme(); buildMenu(); createWindow(); quitWhenTold(); });
 starting.catch((err: Error) => { dialog.showErrorBox('Parley couldn’t start', err.message); app.exit(1); });
 app.on('activate', () => { if (!win && app.isReady()) reopen(); });
 app.on('second-instance', reopen);
@@ -141,8 +160,11 @@ function reopen(): void {
   if (!win) createWindow();
   win?.show();
 }
+/** For Control-C in the terminal that started it. Electron's own way closes the window and stops there. It sets that up while starting, so this has to come later. */
+function quitWhenTold(): void { for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => app.quit()); }
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('before-quit', (e) => {
+  speech.close();
   if (quitting || !engine) return;
   e.preventDefault(); // Give conversations a moment to reach the disk.
   quitting = true;

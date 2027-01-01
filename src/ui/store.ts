@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { settle, slide } from './slide.ts';
 import type { Bridge, Changes, Conversation, Engine, Health, Item, ModelOption, SlashCommand, TerminalInfo, Upload } from '../shared/types.ts';
 
 declare global { interface Window { parley: Bridge } }
@@ -16,8 +17,14 @@ export interface State {
   conversations: Conversation[];
   items: Record<string, Item[]>;
   selected: string | null;
-  /** Open panels, always in the order above. */
-  panels: Panel[];
+  /** The one project whose conversations are listed, by its folder. Null for all of them. */
+  project: string | null;
+  /** Whether the list of conversations is on show. */
+  sidebar: boolean;
+  /** Open panels, by conversation, in the order you opened them, which is how they stack. */
+  panels: Record<string, Panel[]>;
+  /** Panels that were just closed, and the place each is sliding out from. */
+  leaving: Partial<Record<Panel, { right: number; top: number; width: number; height: number }>>;
   /** Set when you open or switch terminals yourself, so the one you see takes the keyboard just that once. */
   focusTerminal: boolean;
   terminals: Record<string, TerminalInfo[]>;
@@ -33,11 +40,25 @@ export interface State {
   commands: SlashCommand[];
   models: ModelOption[];
   toast: string | null;
+  /** Whether Claude may start on a message before you send it. */
+  early: boolean;
+  /** The conversation where it has. */
+  started: string | null;
 }
 
+function savedPanels(): State['panels'] {
+  try {
+    const saved = Object.entries(JSON.parse(localStorage.getItem('panels') ?? '{}') as State['panels']);
+    return Object.fromEntries(saved.map(([id, open]) => [id, open.filter((p) => PANELS.includes(p))]));
+  } catch { return {}; }
+}
+/** Off unless you turn it on, because a wrong guess uses some of your plan. */
+function savedEarly(): boolean { try { return localStorage.getItem('early') === 'on'; } catch { return false; } }
+function savedSidebar(): boolean { try { return localStorage.getItem('sidebar') !== 'hidden'; } catch { return true; } }
+
 let state: State = {
-  ready: false, health: null, conversations: [], items: {}, selected: null, panels: [], focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
-  servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null,
+  ready: false, health: null, conversations: [], items: {}, selected: null, project: null, sidebar: savedSidebar(), panels: savedPanels(), leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
+  servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null, early: savedEarly(), started: null,
 };
 const listeners = new Set<() => void>();
 
@@ -81,10 +102,13 @@ window.parley.onEvent((e) => {
       const conversations = state.conversations.filter((c) => c.id !== e.id);
       const { [e.id]: _gone, ...items } = state.items;
       setState({ conversations, items });
-      if (state.selected === e.id) void select(conversations[0]?.id ?? null);
+      if (!listed(state).length) setState({ project: null });
+      if (state.selected === e.id) void select(listed(state)[0]?.id ?? null);
+      setPanels(e.id, []);
       break;
     }
     case 'item': {
+      if (e.item.kind === 'user') setState(arrived(e.conversationId)); // Drawn together with what follows.
       const list = state.items[e.conversationId];
       if (!list) break; // Not opened yet; it will be loaded whole.
       deltas.delete(e.item.id); // A full item replaces whatever was still queued for it.
@@ -101,6 +125,7 @@ window.parley.onEvent((e) => {
     }
     case 'files-touched': scheduleChanges(e.conversationId); break;
     case 'server-found': setState({ servers: { ...state.servers, [e.conversationId]: e.url } }); break;
+    case 'ahead': if (e.on || state.started === e.conversationId) setState({ started: e.on ? e.conversationId : null }); break;
     case 'agent-info': setState({ commands: e.commands, models: e.models }); break;
     case 'terminals': {
       // Typing "exit" hands the keyboard to whichever terminal takes its place.
@@ -134,8 +159,14 @@ export async function start(): Promise<void> {
   setState({ health, ...(info.models.length ? info : {}) });
 }
 
+/** The conversations in the list, latest first. */
+export const listed = ({ conversations, project }: Pick<State, 'conversations' | 'project'>): Conversation[] => (project === null ? conversations : conversations.filter((c) => c.cwd === project));
+
 export async function select(id: string | null): Promise<void> {
-  setState({ selected: id });
+  const hidden = id !== null && !listed(state).some((c) => c.id === id); // You always see the one you're in.
+  // Each conversation has its own panels, and they're simply there. One that's still sliding out belongs to the conversation you're leaving.
+  if (Object.keys(state.leaving).length || panelsOf(state).join() !== panelsOf({ ...state, selected: id }).join()) settle();
+  setState({ selected: id, leaving: {}, ...(hidden ? { project: null } : {}) });
   if (!id) return;
   if (!state.items[id]) {
     const items = await attempt(engine.items(id));
@@ -148,6 +179,7 @@ export async function select(id: string | null): Promise<void> {
 export async function newConversation(folder?: string): Promise<void> {
   const cwd = folder ?? (await attempt(shell.pickFolder()));
   if (!cwd) return;
+  if (state.project !== null && state.project !== cwd) setState({ project: null }); // It has to be in the list to slide in.
   const c = await attempt(engine.create(cwd));
   if (c) await select(c.id);
 }
@@ -163,19 +195,97 @@ export async function refreshChanges(id: string): Promise<void> {
 }
 
 const EMPTY: Draft = { text: '', uploads: [], comments: [] };
+export function toggleSidebar(): void {
+  slide({ sidebar: !state.sidebar });
+  try { localStorage.setItem('sidebar', state.sidebar ? 'shown' : 'hidden'); } catch { /* It still changes for now. */ }
+}
+
 export const draftOf = (s: State, id: string): Draft => s.drafts[id] ?? EMPTY;
 export function editDraft(id: string, patch: Partial<Draft>): void {
   setState({ drafts: { ...state.drafts, [id]: { ...draftOf(state, id), ...patch } } });
 }
 
+/**
+ * What's on its way. It stays in the message box until it turns up in the conversation, so that both change
+ * at once. The box would shrink first otherwise, and the conversation drop into the gap and jump back.
+ */
+const sending = new Map<string, Draft>();
+/** It's there now, so take it out of the message box. Anything you've added since stays. */
+function arrived(id: string): Partial<State> {
+  const sent = sending.get(id);
+  if (!sent) return {};
+  sending.delete(id);
+  const { text, uploads, comments } = draftOf(state, id);
+  return { drafts: { ...state.drafts, [id]: {
+    text: text.startsWith(sent.text) ? text.slice(sent.text.length) : text,
+    uploads: uploads.filter((u) => !sent.uploads.includes(u)),
+    comments: comments.filter((c) => !sent.comments.includes(c)),
+  } } };
+}
+
+let expected = { id: '', at: -Infinity };
+/** You've reached for the message box or started typing, so Claude Code can be starting while you do. */
+export function expectMessage(id: string): void {
+  const now = performance.now();
+  if (expected.id === id && now - expected.at < 60_000) return; // It's ready, or it will be in a moment.
+  expected = { id, at: now };
+  void engine.getReady(id).catch(() => {}); // If something's wrong, you'll hear when you send.
+}
+
+/** What a draft says once it's sent. */
+function wording({ text, comments }: Draft): string {
+  const review = comments.map((c) => `- ${c.path}:${c.line}\n  \`${c.code.trim()}\`\n  ${c.text}`).join('\n');
+  return [text.trim(), review && `Comments on your changes:\n${review}`].filter(Boolean).join('\n\n');
+}
+
+/** Claude starts on your message once you've stopped typing for this long, and no more than this many times for one message. */
+const PAUSE = 900, TRIES = 3;
+/** The message Claude was last asked to start on, and everything that would make its answer a different one. */
+const early = { id: '', key: '', timer: undefined as ReturnType<typeof setTimeout> | undefined };
+const tries = new Map<string, number>();
+/** Projects where it can't, so it isn't tried at every pause. */
+const never = new Set<string>();
+
+/**
+ * You've written something, or gone somewhere else. What Claude had started on is no use if the message has
+ * changed, and once you pause it can start on the new one. If you're `sure`, pointing at Send, there's no need to wait.
+ */
+export function mull(id: string | null, sure = false): void {
+  clearTimeout(early.timer);
+  if (id && sending.has(id)) return; // Sending uses what was started.
+  const c = state.conversations.find((x) => x.id === id), draft = id ? draftOf(state, id) : EMPTY, text = wording(draft);
+  if (id && !text) tries.delete(id);
+  // A command could do anything, and a message that stops at a comma isn't finished.
+  const fit = c && state.early && c.status === 'idle' && !never.has(c.cwd) && !draft.uploads.length && text.length > 1 && !/^\/|[,;:(–—-]$/.test(text);
+  const key = fit ? [id, c.trust, c.model, c.effort, text].join('\n') : '';
+  if (key === early.key && !(key && sure && state.started !== id)) return;
+  if (key !== early.key && early.key) { early.key = ''; void engine.thinkAhead(early.id, '').catch(() => {}); }
+  const tried = tries.get(id!) ?? 0;
+  if (!key || (tried >= TRIES && !sure)) return;
+  early.timer = setTimeout(() => {
+    Object.assign(early, { id, key });
+    tries.set(id!, tried + 1);
+    void engine.thinkAhead(id!, text).then((how) => {
+      if (how !== 'hooks' && how !== 'unknown') return;
+      never.add(c!.cwd);
+      toast(how === 'hooks' ? 'Claude can’t start early in this project. You have hooks set up, and they’d run for a message you haven’t sent.' : 'Claude can’t start early with this version of Claude Code. Update it, then try again.');
+    }, () => {}); // Sending works as it always has.
+  }, sure ? 0 : PAUSE);
+}
+export function setEarly(on: boolean): void {
+  never.clear();
+  setState({ early: on });
+  try { localStorage.setItem('early', on ? 'on' : 'off'); } catch { /* It still changes for now. */ }
+}
+
 export async function sendDraft(id: string): Promise<void> {
-  const draft = draftOf(state, id);
-  const review = draft.comments.map((c) => `- ${c.path}:${c.line}\n  \`${c.code.trim()}\`\n  ${c.text}`).join('\n');
-  const text = [draft.text.trim(), review && `Comments on your changes:\n${review}`].filter(Boolean).join('\n\n');
+  if (sending.has(id)) return;
+  const draft = draftOf(state, id), text = wording(draft);
   if (!text && !draft.uploads.length) return;
-  setState({ drafts: { ...state.drafts, [id]: EMPTY } });
-  try { await engine.send(id, text, draft.uploads); } catch (err) {
-    editDraft(id, draft); // Never lose what someone typed.
+  clearTimeout(early.timer);
+  sending.set(id, draft);
+  try { await engine.send(id, text, draft.uploads); setState(arrived(id)); } catch (err) {
+    if (!sending.delete(id)) editDraft(id, draft); // Never lose what someone typed.
     toast(err instanceof Error ? err.message : String(err));
   }
 }
@@ -232,10 +342,26 @@ export async function closeTerminal(terminalId: string): Promise<void> {
 /** Run something in a terminal of its own, so it can't land in the middle of whatever another one is doing. */
 export async function runInTerminal(id: string, line: string): Promise<void> {
   await newTerminal(id, { run: line });
-  openPanel('terminal');
+  openPanel('terminal', id);
 }
 
-export const openPanel = (panel: Panel): void => setState({ panels: PANELS.filter((p) => p === panel || state.panels.includes(p)), focusTerminal: panel === 'terminal' });
-export const closePanel = (panel: Panel): void => setState({ panels: state.panels.filter((p) => p !== panel) });
-export const togglePanel = (panel: Panel): void => (state.panels.includes(panel) ? closePanel(panel) : openPanel(panel));
-export const toggleAll = (): void => setState({ panels: state.panels.length === PANELS.length ? [] : PANELS, focusTerminal: false });
+const NO_PANELS: Panel[] = [];
+/** The panels open beside the conversation you're in. */
+export const panelsOf = (s: Pick<State, 'selected' | 'panels'>): Panel[] => (s.selected && s.panels[s.selected]) || NO_PANELS;
+/** Change what's open beside a conversation, and remember it for next time. */
+function setPanels(id: string, open: Panel[], focusTerminal = state.focusTerminal): void {
+  const { [id]: _was, ...others } = state.panels;
+  const panels = open.length ? { ...others, [id]: open } : others;
+  try { localStorage.setItem('panels', JSON.stringify(panels)); } catch { /* It still changes for now. */ }
+  if (id === state.selected) slide({ panels, focusTerminal }); else setState({ panels });
+}
+export function openPanel(panel: Panel, id = state.selected!): void {
+  const open = state.panels[id] ?? NO_PANELS;
+  setPanels(id, open.includes(panel) ? open : [...open, panel], panel === 'terminal');
+}
+export const closePanel = (panel: Panel): void => setPanels(state.selected!, panelsOf(state).filter((p) => p !== panel));
+export const togglePanel = (panel: Panel): void => (panelsOf(state).includes(panel) ? closePanel(panel) : openPanel(panel));
+export function toggleAll(): void {
+  const open = panelsOf(state);
+  setPanels(state.selected!, open.length === PANELS.length ? [] : [...open, ...PANELS.filter((p) => !open.includes(p))], false);
+}

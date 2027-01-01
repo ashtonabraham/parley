@@ -77,10 +77,22 @@ export function digest(items: Item[]): string {
 }
 const clip = (s: string): string => (s.length > 500 ? `${s.slice(0, 500)}…` : s);
 
-/** First line of a message, cut to a readable title. */
+/** As many letters as fit on one line of the sidebar. */
+const FITS = 24;
+const JOINING = /^(a|an|and|as|at|by|for|from|in|into|of|on|or|the|to|via|vs|with|&|\+|[-–—/|]+)$/i;
+
+/**
+ * A name that fits in the sidebar. Names start with what matters most, so words go from the end, and then
+ * any that would be left hanging, like "for the". One very long word stays whole.
+ */
+export function shortName(name: string): string {
+  const words = name.trim().split(/\s+/);
+  if (words.join(' ').length <= FITS) return words.join(' ');
+  while (words.length > 1 && (words.join(' ').length > FITS || JOINING.test(words.at(-1)!))) words.pop();
+  return words.join(' ').replace(/[\s,;:.–—-]+$/, '');
+}
+
+/** The first line of a message, as a name. */
 export function titleFrom(text: string): string {
-  const line = text.replace(/[`*_#>]/g, '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
-  if (line.length <= 48) return line;
-  const cut = line.slice(0, 48);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), 24)).trimEnd()}…`;
+  return shortName(text.replace(/[`*_#>]/g, '').split('\n').map((l) => l.trim()).find(Boolean) ?? '');
 }

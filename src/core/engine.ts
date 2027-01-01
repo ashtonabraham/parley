@@ -1,15 +1,20 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {
-  AgentItem, AskItem, Attachment, Changes, Conversation, Decision, Effort, Engine, EngineEvent, Health, Item,
+  AgentItem, AskItem, Attachment, Changes, Conversation, Decision, EarlyStart, Effort, Engine, EngineEvent, Health, Item,
   ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TerminalInfo, TermHistory, ToolItem, Trust, Upload,
 } from '../shared/types.ts';
-import { Agent, type AgentEvent } from './agent.ts';
-import { describeAlways, describeEdit, describeTool, digest, titleFrom } from './describe.ts';
+import { FOLDER } from '../shared/types.ts';
+import { Agent, type AgentEvent, type AgentOptions } from './agent.ts';
+import { Ahead } from './ahead.ts';
+import { unusedColor } from './colors.ts';
+import { describeAlways, describeEdit, describeTool, digest, shortName, titleFrom } from './describe.ts';
 import * as git from './git.ts';
 import { findCommand, versionOf } from './locate.ts';
+import { replace } from './sessions.ts';
 import { Store } from './store.ts';
 import { findServer, findShells, Terminals, type SpawnPty } from './terminal.ts';
 
@@ -18,6 +23,8 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_OUTPUT = 12_000;
 /** A quiet agent process is closed after this long; the next message resumes it. */
 const IDLE_MS = 15 * 60 * 1000;
+/** What Claude has started on is thrown away if you haven't sent it by now. The files it read may have changed. */
+const AHEAD_MS = 2 * 60 * 1000;
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'Task', 'Agent']);
 
 /** Conversations drift, so they are named again after this many of your messages. */
@@ -37,6 +44,12 @@ interface Thread {
   live: Map<string, AgentItem>;
   /** The last message sent, kept so it can be retried if resuming fails. */
   lastSent?: Record<string, unknown>[];
+  /** A message is on its way, though nothing shows it yet. */
+  sending?: boolean;
+  /** Its process has something a copy wouldn't: a command still running, a permission for this session, or an extra tool with something open. */
+  tied?: boolean;
+  /** Its process came from an early start, and what to clear away once the reply is in. */
+  took?: { session: string; tidy: () => Promise<void> };
 }
 
 export interface EngineOptions {
@@ -54,6 +67,13 @@ export class ParleyEngine implements Engine {
   private terminals: Terminals;
   private opts: EngineOptions;
   private info: { commands: SlashCommand[]; models: ModelOption[] } = { commands: [], models: [] };
+  /** The conversation whose process was started early and hasn't been needed yet. */
+  private spare: Thread | undefined;
+  /** The one message Claude has started on before you've sent it. */
+  private ahead: { t: Thread; it: Ahead; timer?: NodeJS.Timeout } | undefined;
+  /** Counts every change of mind about that. */
+  private turn = 0;
+  private closed = false;
 
   constructor(opts: EngineOptions) {
     this.opts = opts;
@@ -65,17 +85,35 @@ export class ParleyEngine implements Engine {
     this.info = (await this.store.loadAgentInfo()) ?? this.info;
     for (const info of await this.store.load()) {
       // Nothing is running yet, whatever was true when the app last closed.
-      this.threads.set(info.id, { info: { ...info, effort: info.effort ?? 'default', status: 'idle' }, items: null, asks: new Map(), live: new Map() });
+      const title = info.titled ? info.title : shortName(info.title); // Names used to be longer than fits.
+      this.threads.set(info.id, { info: { ...info, title, effort: info.effort ?? 'default', status: 'idle' }, items: null, asks: new Map(), live: new Map() });
     }
+    // Conversations used to have a color each. Now a project has one, and it keeps its latest conversation's.
+    const latest = this.latest();
+    let changed = false;
+    for (const info of latest) {
+      const { color } = latest.find((c) => c.cwd === info.cwd && c.color !== undefined) ?? info;
+      if (info.color !== color) { info.color = color; changed = true; }
+    }
+    // Ones from before colors were saved get one now, oldest first.
+    for (const info of latest.toReversed()) if (info.color === undefined) { info.color = this.colorFor(info.cwd); changed = true; }
+    if (changed) this.store.saveIndex(() => this.index());
+  }
+  private latest(): Conversation[] { return this.index().sort((a, b) => b.updatedAt - a.updatedAt); }
+  /** The project's color, or one that no other project has if it's new. */
+  private colorFor(cwd: string): number {
+    const latest = this.latest().filter((c) => c.color !== undefined);
+    return latest.find((c) => c.cwd === cwd)?.color ?? unusedColor([...new Set(latest.map((c) => c.color))]);
   }
 
   onEvent(fn: (e: EngineEvent) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   private emit(e: EngineEvent): void { for (const fn of this.listeners) fn(e); }
 
   async close(): Promise<void> {
+    this.closed = true;
     this.terminals.closeAll();
-    for (const t of this.threads.values()) { clearTimeout(t.idle); t.agent?.close(); }
-    await this.store.flush();
+    for (const t of this.threads.values()) this.retire(t);
+    await Promise.all([this.dropAhead(), this.store.flush()]);
   }
 
   // ── Reading ────────────────────────────────────────────────────────────────
@@ -114,21 +152,20 @@ export class ParleyEngine implements Engine {
     const now = Date.now();
     const info: Conversation = {
       id: randomUUID(), title: UNNAMED, titled: false, cwd: full, trust: 'ask', model: 'default', effort: 'default',
-      createdAt: now, updatedAt: now, preview: '', unread: false, status: 'idle',
+      createdAt: now, updatedAt: now, preview: '', unread: false, status: 'idle', color: this.colorFor(full),
     };
     const t: Thread = { info, items: [], asks: new Map(), live: new Map() };
     this.threads.set(info.id, t);
     this.changed(info);
-    // The very first time, start Claude Code early to learn which models and commands it offers.
-    if (!this.info.models.length) void this.agentFor(t, true);
+    void this.getReady(info.id); // You're about to say something. The very first time, this is also how Parley learns which models and commands there are.
     return info;
   }
 
   async remove(id: string): Promise<void> {
     const t = this.get(id);
+    void this.dropAhead(t);
     this.threads.delete(id);
-    clearTimeout(t.idle);
-    t.agent?.close();
+    this.retire(t);
     this.terminals.closeAll(id);
     await this.store.remove(id);
     this.store.saveIndex(() => this.index());
@@ -142,6 +179,12 @@ export class ParleyEngine implements Engine {
     info.title = name.slice(0, 120);
     info.titled = true;
     this.changed(info);
+  }
+
+  async setColor(id: string, color: number): Promise<void> {
+    const { cwd } = this.get(id).info;
+    if (!Number.isFinite(color) || color < 0 || color >= 1) throw new Error('That isn’t one of the colors.');
+    for (const { info } of this.threads.values()) if (info.cwd === cwd && info.color !== color) { info.color = color; this.changed(info); }
   }
 
   async markRead(id: string): Promise<void> {
@@ -176,17 +219,96 @@ export class ParleyEngine implements Engine {
 
   // ── Talking ────────────────────────────────────────────────────────────────
 
-  async send(id: string, text: string, uploads: Upload[]): Promise<void> {
+  /**
+   * Start Claude Code while you're still typing. With your plugins and settings that can take half a second, which
+   * you'd otherwise spend waiting for the reply. Nothing is sent, so it costs nothing, and if it doesn't work out
+   * then it's quiet: sending tries again, and says what's wrong.
+   */
+  async getReady(id: string): Promise<void> {
     const t = this.get(id);
-    await this.itemsOf(t);
-    if (!text.trim() && !uploads.length) return;
+    if (t.sending || t.info.status !== 'idle') return;
+    if (!t.agent?.alive) {
+      // Only one is ever kept waiting, however many conversations you look in on.
+      if (this.spare && this.spare !== t) this.retire(this.spare);
+      this.spare = t;
+      await this.agentFor(t, true);
+      if (this.spare && this.spare !== t && !t.sending && t.info.status === 'idle') { this.retire(t); return; } // You've moved on already.
+    }
+    this.rest(t);
+  }
 
+  /**
+   * Have Claude start on a message you haven't sent, so its reply is there sooner. `send` uses that if the message
+   * is still the same by then. Anything else, like another word or another mode, and it's thrown away.
+   */
+  async thinkAhead(id: string, text: string): Promise<EarlyStart> {
+    const t = this.get(id), message = text.trim();
+    if (t.sending) return 'no'; // It's being sent this very moment, and may be about to use what was started.
+    if (message && this.ahead?.t === t && this.ahead.it.text === message) return 'started';
+    const turn = ++this.turn;
+    void this.dropAhead();
+    if (!message || t.info.status !== 'idle' || (t.tied && t.agent?.alive)) return 'no';
+    const command = await this.command();
+    const missing = !(await stat(t.info.cwd).catch(() => null));
+    if (!command || missing || turn !== this.turn || t.sending || t.info.status !== 'idle' || this.closed || !this.threads.has(id)) return 'no';
+    let hooked = false;
+    const it = new Ahead(message, this.optionsFor(t, command), (hooks) => { hooked = hooks; if (this.ahead?.it === it) void this.dropAhead(); });
+    this.ahead = { t, it };
+    const how = await it.begin();
+    if (this.ahead?.it !== it) return hooked ? 'hooks' : 'no'; // You've changed it, or sent it.
+    if (how !== 'started') { void this.dropAhead(); return how; }
+    this.ahead.timer = setTimeout(() => void this.dropAhead(), AHEAD_MS);
+    this.ahead.timer.unref();
+    this.emit({ type: 'ahead', conversationId: id, on: true });
+    return how;
+  }
+
+  /** Throw away what Claude has started on, or only if it's for one conversation. */
+  private async dropAhead(of?: Thread): Promise<void> {
+    const { ahead } = this;
+    if (ahead && (!of || ahead.t === of)) { this.endAhead(); await ahead.it.drop(); }
+  }
+  private endAhead(): void {
+    const { t, timer } = this.ahead!;
+    this.ahead = undefined;
+    clearTimeout(timer);
+    if (timer) this.emit({ type: 'ahead', conversationId: t.info.id, on: false });
+  }
+
+  /** What Claude has started on becomes the conversation, in place of the one it was copied from. */
+  private adopt(t: Thread, it: Ahead): Agent {
+    this.endAhead();
+    const { agent: was, info } = t;
+    const old = info.copied ? info.sessionId : undefined; // The one you started with stays. Any copy in between has nothing the next one hasn't.
+    this.retire(t);
+    t.tied = false;
+    t.took = { session: it.session, tidy: async () => { await was?.gone; if (old) await replace(this.opts.env, old, it.session); } };
+    return t.agent = it.agent;
+  }
+
+  async send(id: string, text: string, uploads: Upload[]): Promise<void> {
+    if (!text.trim() && !uploads.length) return;
+    const t = this.get(id);
+    t.sending = true;
+    if (this.spare === t) this.spare = undefined;
+    try { await this.deliver(t, text, uploads); } finally { t.sending = false; }
+  }
+
+  private async deliver(t: Thread, text: string, uploads: Upload[]): Promise<void> {
+    await this.itemsOf(t);
     const attachments: Attachment[] = [];
     const content: Record<string, unknown>[] = [];
     const references: string[] = [];
+    const folders: string[] = [];
     for (const up of uploads) {
+      if (up.mime === FOLDER) {
+        if (!up.path) continue;
+        attachments.push({ name: up.name, path: up.path, mime: FOLDER });
+        folders.push(up.path);
+        continue;
+      }
       const data = up.data ? Buffer.from(up.data, 'base64') : null;
-      const file = up.path || (data ? await this.store.addAttachment(id, up.name, data) : '');
+      const file = up.path || (data ? await this.store.addAttachment(t.info.id, up.name, data) : '');
       if (!file) continue;
       attachments.push({ name: up.name, path: file, mime: up.mime, thumb: up.thumb });
       const image = IMAGE_TYPES.has(up.mime) ? (data ?? await readFile(file).catch(() => null)) : null;
@@ -194,8 +316,17 @@ export class ParleyEngine implements Engine {
         content.push({ type: 'image', source: { type: 'base64', media_type: up.mime, data: image.toString('base64') } });
       } else references.push(file);
     }
-    const body = [text.trim(), references.length ? `Attached files:\n${references.map((r) => `- ${r}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
+    const listed = (title: string, paths: string[]): string => (paths.length ? `${title}:\n${paths.map((p) => `- ${p}`).join('\n')}` : '');
+    const body = [text.trim(), listed('Attached folders', folders), listed('Attached files', references)].filter(Boolean).join('\n\n');
+    if (folders.some((f) => !t.info.folders?.includes(f))) {
+      t.info.folders = [...new Set([...(t.info.folders ?? []), ...folders])];
+      t.agent?.setFolders(t.info.folders); // One that's already running. Otherwise it starts with them.
+    }
     if (body) content.push({ type: 'text', text: body });
+
+    const { ahead } = this;
+    const early = ahead?.t === t && ahead.it.begun && !attachments.length && ahead.it.text === body && t.info.status === 'idle' ? ahead.it : null;
+    if (!early) void this.dropAhead(t);
 
     // A reply sent while something is waiting on you answers it: no, do this instead.
     for (const ask of [...t.asks.values()]) this.settleAsk(t, ask, { type: 'deny', reason: 'See my next message.' });
@@ -206,11 +337,11 @@ export class ParleyEngine implements Engine {
     this.changed(t.info);
 
     t.lastSent = content;
-    const agent = await this.agentFor(t);
+    const agent = early ? this.adopt(t, early) : await this.agentFor(t);
     if (!agent) return;
     this.setStatus(t, 'working');
-    agent.send(content);
-    if (t.info.title === UNNAMED) void this.name(t); // A first name straight away; the reply improves it.
+    if (early) early.take((e) => { if (t.agent === agent) this.onAgent(t, agent, e); }); else agent.send(content);
+    if (t.info.title === UNNAMED && t.info.status !== 'idle') void this.name(t); // A first name straight away; the reply improves it.
   }
 
   // ── Naming ─────────────────────────────────────────────────────────────────
@@ -223,7 +354,7 @@ export class ParleyEngine implements Engine {
     const title = t.info.titled ? null : await by?.nameFor(digest(items));
     if (t.info.titled || !this.threads.has(t.info.id)) return; // You may have named it meanwhile.
     if (title) {
-      t.info.title = title.slice(0, 80);
+      t.info.title = shortName(title).slice(0, 80);
       if (answered) t.info.namedAt = sent;
     } else if (answered && t.info.title === UNNAMED) {
       // Too little to summarise, like a lone "hi". Use that until there's more.
@@ -262,16 +393,37 @@ export class ParleyEngine implements Engine {
     clearTimeout(t.idle);
     if (t.agent?.alive) return t.agent;
     const command = await this.command();
-    if (!command && quiet) return null;
+    const missing = !(await stat(t.info.cwd).catch(() => null));
+    if (this.closed || !this.threads.has(t.info.id)) return null; // Parley was quit or the conversation deleted while we were checking.
+    if (quiet && (!command || missing)) return null;
     if (!command) { this.note(t, 'Claude Code isn’t installed on this computer, so there’s nobody to reply. Install it, then send your message again.', 'problem'); return null; }
-    if (!(await stat(t.info.cwd).catch(() => null))) { this.note(t, `The folder ${t.info.cwd} has moved or been deleted.`, 'problem'); return null; }
+    if (missing) { this.note(t, `The folder ${t.info.cwd} has moved or been deleted.`, 'problem'); return null; }
     if (t.agent?.alive) return t.agent; // Started while we were checking.
-    const agent: Agent = new Agent(
-      { command, cwd: t.info.cwd, env: this.opts.env, trust: t.info.trust, model: t.info.model, effort: t.info.effort, resume: t.info.sessionId, readableDirs: [this.store.attachments] },
-      (e) => { if (t.agent === agent) this.onAgent(t, agent, e); },
-    );
+    const agent: Agent = new Agent(this.optionsFor(t, command), (e) => { if (t.agent === agent) this.onAgent(t, agent, e); });
     t.agent = agent;
+    t.tied = false;
     return agent;
+  }
+
+  private optionsFor(t: Thread, command: string): AgentOptions {
+    const { cwd, trust, model, effort, sessionId: resume } = t.info;
+    const folders = (t.info.folders ?? []).filter((f) => existsSync(f)); // You may have moved one since.
+    return { command, cwd, env: this.opts.env, trust, model, effort, resume, readableDirs: [this.store.attachments, ...folders] };
+  }
+
+  /** Close its process. The next message starts another, which picks up where this one was. */
+  private retire(t: Thread): void {
+    clearTimeout(t.idle);
+    if (this.spare === t) this.spare = undefined;
+    t.agent?.close();
+    t.agent = undefined;
+  }
+
+  /** It has nothing to do for now, so don't keep it forever. */
+  private rest(t: Thread): void {
+    clearTimeout(t.idle);
+    t.idle = setTimeout(() => { if (t.info.status === 'idle' && !t.sending) this.retire(t); }, IDLE_MS);
+    t.idle.unref();
   }
 
   async stop(id: string): Promise<void> {
@@ -282,12 +434,14 @@ export class ParleyEngine implements Engine {
   async setTrust(id: string, trust: Trust): Promise<void> {
     const t = this.get(id);
     t.info.trust = trust;
+    void this.dropAhead(t);
     t.agent?.setTrust(trust);
     this.changed(t.info);
   }
   async setModel(id: string, model: string): Promise<void> {
     const t = this.get(id);
     t.info.model = model;
+    void this.dropAhead(t);
     t.agent?.setModel(model);
     // Not every model has every level.
     const offered = this.info.models.find((m) => m.value === model)?.efforts;
@@ -297,6 +451,7 @@ export class ParleyEngine implements Engine {
   async setEffort(id: string, effort: Effort): Promise<void> {
     const t = this.get(id);
     t.info.effort = effort;
+    void this.dropAhead(t);
     t.agent?.setEffort(effort);
     this.changed(t.info);
   }
@@ -319,6 +474,7 @@ export class ParleyEngine implements Engine {
       t.agent?.allow(requestId, { ...input, answers: d.answers });
     } else {
       item.state = d.type === 'always' ? 'always' : 'allowed';
+      if (d.type === 'always' && (ask.suggestions as { type?: string; destination?: string }[] | undefined)?.some((s) => s.destination === 'session' && s.type !== 'setMode')) t.tied = true;
       t.agent?.allow(requestId, input, d.type === 'always' ? ask.suggestions : undefined);
     }
     this.put(t, item);
@@ -339,7 +495,7 @@ export class ParleyEngine implements Engine {
         this.learn(e);
         break;
       case 'session':
-        if (t.info.sessionId !== e.sessionId) { t.info.sessionId = e.sessionId; this.changed(t.info); }
+        if (t.info.sessionId !== e.sessionId) { t.info.sessionId = e.sessionId; t.info.copied = e.sessionId === t.took?.session || undefined; this.changed(t.info); }
         break;
       case 'turn-start':
         clearTimeout(t.idle);
@@ -374,6 +530,7 @@ export class ParleyEngine implements Engine {
         break;
       }
       case 'tool':
+        if (e.input.run_in_background || e.tool.startsWith('mcp__')) t.tied = true;
         if (e.tool === 'AskUserQuestion' || e.tool === 'ExitPlanMode') break; // These get their own cards.
         this.put(t, { kind: 'tool', id: e.id, at: Date.now(), tool: e.tool, ...describeTool(e.tool, e.input, t.info.cwd), state: 'running' });
         break;
@@ -408,6 +565,7 @@ export class ParleyEngine implements Engine {
     if (!item) return;
     const denied = t.items!.some((i) => i.kind === 'ask' && i.id === `ask-${id}` && (i.state === 'denied' || i.state === 'cancelled'));
     item.state = denied ? 'stopped' : ok ? 'done' : 'failed';
+    if (item.tool === 'Bash' && /running in (the )?background/i.test(output)) t.tied = true; // It does that by itself when one takes long.
     if (!denied) item.output = output.length > MAX_OUTPUT ? `${output.slice(0, MAX_OUTPUT)}\n… ${(output.length - MAX_OUTPUT).toLocaleString('en-US')} more characters` : output;
     this.put(t, item);
     if (FILE_TOOLS.has(item.tool)) this.emit({ type: 'files-touched', conversationId: t.info.id });
@@ -430,6 +588,8 @@ export class ParleyEngine implements Engine {
   }
 
   private onTurnEnd(t: Thread, agent: Agent, e: Extract<AgentEvent, { type: 'turn-end' }>): void {
+    // It was started early and failed before you'd asked it anything. That's for sending to find out, and to say.
+    if (t.info.status === 'idle') { this.retire(t); return; }
     if (e.problem === 'lost-session' && t.lastSent) {
       // Claude Code clears old sessions. Start fresh and resend rather than fail.
       t.info.sessionId = undefined;
@@ -444,15 +604,14 @@ export class ParleyEngine implements Engine {
     if (e.problem === 'signed-out') this.note(t, 'Claude Code isn’t signed in. Sign in from the terminal, then send your message again.', 'problem', 'sign-in');
     else if (e.problem === 'error') this.note(t, e.message || 'Something went wrong in Claude Code.', 'problem');
     else if (!e.ok) this.note(t, 'Stopped');
-    else if (e.durationMs >= 1000) this.note(t, `Finished in ${duration(e.durationMs)}`);
+    else if (e.durationMs >= 1000) this.note(t, `Finished in ${duration(e.durationMs)}${t.took ? ', having started before you pressed Send' : ''}`);
+    if (e.ok) void t.took?.tidy().catch(() => {}); // Claude Code clears its old sessions in the end anyway.
+    t.took = undefined;
     this.finishTurn(t);
     this.emit({ type: 'files-touched', conversationId: t.info.id });
     if (!e.problem) void this.nameIfDue(t);
     // A signed-out process never recovers, so the next message should start a new one.
-    if (e.problem === 'signed-out') { t.agent = undefined; agent.close(); return; }
-    clearTimeout(t.idle);
-    t.idle = setTimeout(() => { if (t.info.status === 'idle') { t.agent?.close(); t.agent = undefined; } }, IDLE_MS);
-    t.idle.unref();
+    if (e.problem === 'signed-out') this.retire(t); else this.rest(t);
   }
 
   private finishTurn(t: Thread): void {

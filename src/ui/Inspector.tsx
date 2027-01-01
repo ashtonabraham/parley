@@ -3,7 +3,8 @@ import { Icon } from './bits.tsx';
 import { ChangesPanel } from './panels/Changes.tsx';
 import { PreviewPanel } from './panels/Preview.tsx';
 import { TerminalPanel, TerminalTabs } from './panels/Terminal.tsx';
-import { closePanel, type Panel } from './store.ts';
+import { present } from './slide.ts';
+import { closePanel, type Panel, type State } from './store.ts';
 
 export const NAMES: Record<Panel, string> = { changes: 'Changes', terminal: 'Terminal', preview: 'Preview' };
 const VIEWS: Record<Panel, (props: { id: string }) => React.ReactNode> = { changes: ChangesPanel, terminal: TerminalPanel, preview: PreviewPanel };
@@ -35,16 +36,22 @@ function dragging(e: PointerEvent, move: (dx: number, dy: number) => void): void
   el.addEventListener('lostpointercapture', stop);
 }
 
+/** The sizes you've dragged them to. They're kept here because the panels come and go as you move between conversations. */
+const sizes: { chosen: number | null; share: Record<Panel, number> } = {
+  chosen: null,
+  share: { changes: 5, terminal: 4, preview: 6 }, // Whole numbers, because a panel on its own with a share below 1 wouldn't fill the height.
+};
+
 /**
  * The right-hand side: any mix of changes, terminal and preview. The panels are
  * always siblings and only their grid placement changes, so rearranging never
  * restarts a terminal or reloads the page you're previewing.
  */
-export function Inspector({ id, panels }: { id: string; panels: Panel[] }) {
+export function Inspector({ id, panels, leaving }: { id: string; panels: Panel[]; leaving: State['leaving'] }) {
   const windowWidth = useWindowWidth();
-  const [chosen, setChosen] = useState<number | null>(null);
-  // Whole numbers, because a panel on its own with a share below 1 wouldn't fill the height.
-  const [share, setShare] = useState<Record<Panel, number>>({ changes: 5, terminal: 4, preview: 6 });
+  const [chosen, setChosen] = useState(sizes.chosen);
+  const [share, setShare] = useState(sizes.share);
+  useEffect(() => { Object.assign(sizes, { chosen, share }); }, [chosen, share]);
   const box = useRef<HTMLElement>(null);
 
   const roomy = windowWidth - 292 - 460;
@@ -64,7 +71,7 @@ export function Inspector({ id, panels }: { id: string; panels: Panel[] }) {
   const heights = () => Object.fromEntries(column.map((p) => [p, box.current!.querySelector<HTMLElement>(`[data-panel=${p}]`)!.offsetHeight]));
 
   const style: CSSProperties = {
-    width,
+    ...(panels.length ? { width } : { width: 0, borderLeft: 0 }), // The last one is on its way out, over the chat.
     gridTemplateColumns: split ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)',
     gridTemplateRows: column.map((p) => `minmax(${MIN_HEIGHT}px, ${share[p]}fr)`).join(' '),
   };
@@ -73,13 +80,14 @@ export function Inspector({ id, panels }: { id: string; panels: Panel[] }) {
       <div className="resize" role="separator" aria-orientation="vertical" aria-label="Resize panels" tabIndex={0}
         onKeyDown={(e) => { if (e.key === 'ArrowLeft') resizeWidth(width + 24); if (e.key === 'ArrowRight') resizeWidth(width - 24); }}
         onPointerDown={(e) => dragging(e, (dx) => resizeWidth(width - dx))} />
-      {panels.map((p) => {
+      {present(panels, leaving).map((p) => {
         const View = VIEWS[p];
+        const out = leaving[p];
         const beside = split && p === 'preview';
-        const stacked = !beside && column.indexOf(p) > 0;
+        const stacked = !out && !beside && column.indexOf(p) > 0;
         return (
-          <section key={p} data-panel={p} className={`panel ${stacked ? 'stacked' : ''} ${beside ? 'beside' : ''}`} aria-label={NAMES[p]}
-            style={beside ? { gridColumn: 2, gridRow: `1 / span ${column.length}` } : { gridColumn: 1, gridRow: column.indexOf(p) + 1 }}>
+          <section key={p} data-panel={p} className={`panel ${stacked ? 'stacked' : ''} ${beside ? 'beside' : ''} ${out ? 'leaving' : ''}`} aria-label={NAMES[p]} inert={!!out}
+            style={out ?? (beside ? { gridColumn: 2, gridRow: `1 / span ${column.length}` } : { gridColumn: 1, gridRow: column.indexOf(p) + 1 })}>
             {stacked && <div className="resize-row" role="separator" aria-orientation="horizontal" aria-label={`Resize ${NAMES[p]}`} tabIndex={0}
               onKeyDown={(e) => { if (e.key === 'ArrowUp') trade(p, -24, heights()); if (e.key === 'ArrowDown') trade(p, 24, heights()); }}
               onPointerDown={(e) => { const from = heights(); dragging(e, (_dx, dy) => trade(p, dy, from)); }} />}

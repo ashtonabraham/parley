@@ -1,7 +1,7 @@
 // The actual desktop app: Electron, its bridge and the native terminal.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,7 @@ let page: Page;
 let env: Record<string, string>;
 const copy = tempDir('app');
 const data = tempDir('userdata');
-const args = [copy, '--no-sandbox', `--user-data-dir=${data}`];
+const args = [copy, '--no-sandbox', '--mute-audio', '--use-fake-device-for-media-stream', `--user-data-dir=${data}`];
 
 before(async () => {
   if (skip) return;
@@ -43,7 +43,7 @@ after(() => {
 
 test('the app opens a project and gets a reply', { skip }, async () => {
   await page.getByRole('button', { name: 'Choose a folder' }).click();
-  await page.getByText('What should we work on?').waitFor();
+  await page.getByText('What should we build?').waitFor();
   await page.getByRole('textbox', { name: 'Message' }).fill('Hello again');
   await page.keyboard.press('Enter');
   await page.getByRole('log').getByText('What would you like to change?').waitFor();
@@ -60,6 +60,24 @@ test('you can type in the terminal straight away, and after clicking elsewhere a
   await page.locator('.xterm').click();
   await page.keyboard.type('echo second-$((40+3))\n');
   await page.locator('.xterm-rows').getByText('second-43', { exact: true }).waitFor();
+});
+
+test('dictation: Parley may use the microphone, and nothing else may, and what you say ends up in the message', { skip: skip || ((process.platform !== 'darwin' || process.arch !== 'arm64') && 'Only for Macs with Apple silicon') }, async () => {
+  // Electron makes the sound by itself (see args), and macOS's own question is answered here. The speech model is pretend, but the rest is real.
+  await app.evaluate(({ systemPreferences }) => { systemPreferences.getMediaAccessStatus = () => 'not-determined'; systemPreferences.askForMediaAccess = async (kind) => kind === 'microphone'; });
+  const { WHISPER } = await import('../src/main/speech.ts');
+  for (const { name } of WHISPER.files) { const to = path.join(data, 'speech/whisper-small', name); mkdirSync(path.dirname(to), { recursive: true }); writeFileSync(to, ''); }
+  writeFileSync(path.join(copy, 'dist/listener.cjs'), `process.on('disconnect', () => process.exit()); process.on('message', ({ id, audio, language }) => process.send({ id, text: [audio.constructor.name, audio.length > 8000, audio.some((x) => x !== 0), language.length].join(' ') })); process.send({ ready: true });`);
+  await page.getByRole('button', { name: 'Dictate' }).click();
+  await page.locator('.voice[data-stage=listening]').waitFor();
+  await page.locator('.voice').getByText('0:02').waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#composer')!.value !== '');
+  assert.equal(await page.locator('#composer').inputValue(), 'Float32Array true true 2');
+  await page.locator('#composer').fill('');
+  assert.equal(await page.evaluate(() => navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'allowed', (err: Error) => err.name)), 'NotAllowedError', 'no camera');
+  assert.equal(await page.evaluate(() => navigator.mediaDevices.getUserMedia({ video: true, audio: true }).then(() => 'allowed', (err: Error) => err.name)), 'NotAllowedError', 'not even with the microphone');
+  assert.equal(await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.flatMap((i) => i.submenu?.items ?? []).find((i) => i.label === 'Dictate')?.accelerator), 'Cmd+D');
 });
 
 test('a second terminal can use the other shell, next to the first', { skip }, async () => {
@@ -100,28 +118,154 @@ test('no button in the title bar is lost to moving the window', { skip }, async 
   await page.getByRole('button', { name: 'Close zsh' }).click();
 });
 
-test('light and dark can be chosen, reach the terminal, and are remembered', { skip }, async () => {
+test('one click switches light and dark, it reaches the terminal, and is remembered', { skip }, async () => {
   const isDark = (p: Page) => p.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
   const background = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).backgroundColor);
-  const pick = async (name: string) => {
-    await page.getByRole('button', { name: 'Light or dark' }).click();
-    await page.getByRole('menuitemradio', { name }).click();
-  };
-  for (const [name, dark, main, terminal] of [['Dark', true, 'rgb(30, 30, 31)', 'rgb(30, 30, 30)'], ['Light', false, 'rgb(255, 255, 255)', 'rgb(255, 255, 255)']] as const) {
-    await pick(name);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  if (await isDark(page)) { await page.getByRole('button', { name: 'Switch to light' }).click(); await page.locator('.moon').waitFor(); await page.locator('.moon .disc').evaluate((e) => { for (const a of e.getAnimations()) a.finish(); }); }
+  for (const [name, dark, main, terminal] of [['dark', true, 'rgb(30, 30, 31)', 'rgb(30, 30, 30)'], ['light', false, 'rgb(255, 255, 255)', 'rgb(255, 255, 255)']] as const) {
+    // The moon bends into the sun, or back: a shape partway between the two. It's quick, so look from the moment of the click.
+    const { moving, shapes } = await page.getByRole('button', { name: `Switch to ${name}` }).evaluate(async (button, sun) => {
+      const e = button.querySelector('.disc')!;
+      button.click();
+      while (!e.closest(sun ? '.sun' : '.moon')) await new Promise(requestAnimationFrame);
+      const all = e.getAnimations() as CSSTransition[];
+      const shape = (at: number) => { for (const a of all) { a.pause(); a.currentTime = at; } return getComputedStyle(e).getPropertyValue('d'); };
+      const shapes = [shape(0), shape(110), shape(219)];
+      for (const a of all) a.finish();
+      return { moving: all.map((a) => a.transitionProperty).sort(), shapes };
+    }, dark);
+    assert.deepEqual(moving, ['d', 'transform']);
+    assert.equal(new Set(shapes).size, 3);
+    assert.equal(await page.getByRole('menu').count(), 0);
     await page.waitForFunction((want) => matchMedia('(prefers-color-scheme: dark)').matches === want, dark);
-    assert.equal(await background('main'), main);
+    assert.equal(await page.locator('.paper').evaluate((e) => getComputedStyle(e, '::before').backgroundColor), main);
     await page.waitForFunction((want) => getComputedStyle(document.querySelector('.xterm-viewport')!).backgroundColor === want || getComputedStyle(document.querySelector('.xterm-scrollable-element')!).backgroundColor === want, terminal);
   }
   assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'settings.json'), 'utf8')), { theme: 'light' });
 
-  // A fresh start opens in the saved choice, here the opposite of what this Mac uses.
-  await pick('Match this Mac');
+  // The View menu goes back to following the Mac. A fresh start opens in the saved choice, here the opposite.
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.find((i) => i.label === 'View')!.submenu!.items.find((i) => i.label === 'Match System Light or Dark')!.click());
+  const chosen = () => JSON.parse(readFileSync(path.join(data, 'settings.json'), 'utf8')).theme;
+  for (let i = 0; i < 100 && chosen() !== 'system'; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(chosen(), 'system');
   const theme = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors) ? 'light' : 'dark';
   const saved = tempDir('userdata');
   writeFileSync(path.join(saved, 'settings.json'), JSON.stringify({ theme }));
-  const next = await launcher!.launch({ executablePath: electron!, args: [copy, '--no-sandbox', `--user-data-dir=${saved}`], env, colorScheme: null });
-  try { assert.equal(await isDark(await next.firstWindow()), theme === 'dark'); } finally { await next.close(); }
+  const next = await launcher!.launch({ executablePath: electron!, args: [copy, '--no-sandbox', '--mute-audio', `--user-data-dir=${saved}`], env, colorScheme: null });
+  const running = next.process();
+  try {
+    assert.equal(await isDark(await next.firstWindow()), theme === 'dark');
+    // And one Control-C quits it.
+    const closed = next.waitForEvent('close', { timeout: 8000 });
+    running.kill('SIGTERM');
+    await closed;
+  } finally { running.kill('SIGKILL'); }
+});
+
+test('light and dark fade into each other, and the sidebar is solid while the Mac changes what is behind it', { skip }, async () => {
+  const isDark = () => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  const button = page.locator('.sidebar-foot > button');
+  const still = () => page.waitForFunction(() => !document.getAnimations().some((a) => (a.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition')) && !('covered' in document.documentElement.dataset));
+  const { height, edge } = await page.evaluate(() => ({ height: innerHeight, edge: document.querySelector('.paper')!.getBoundingClientRect().left }));
+  /** How bright and how solid the window is at a point: an empty bit of the chat, and of the sidebar. */
+  const look = async () => {
+    await page.evaluate(() => new Promise((drawn) => { requestAnimationFrame(() => requestAnimationFrame(drawn)); }));
+    return app.evaluate(async ({ BrowserWindow }, { height, edge }) => {
+      const at = async (x: number) => { const [b, g, r, solid] = (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage({ x, y: height - 5, width: 2, height: 2 })).toBitmap(); return { bright: (r! + g! + b!) / 3, solid: solid! / 255 }; };
+      return { chat: await at(Math.ceil(edge) + 3), side: await at(3) };
+    }, { height, edge });
+  };
+  type Look = Awaited<ReturnType<typeof look>>;
+  /** A slow machine can still be showing the picture before. Give it a moment to look right; it's checked properly after. */
+  const see = async (right: (now: Look) => boolean) => { let now = await look(); for (let i = 0; i < 40 && !right(now); i++) now = await look(); return now; };
+  const near = (a: Look, b: Look) => Math.abs(a.chat.bright - b.chat.bright) < 4;
+  const between = (now: Look) => now.chat.bright > 100 && now.chat.bright < 190;
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await still();
+  const start = await isDark();
+  // Note each sound as it's played.
+  await page.evaluate(() => {
+    const played: { sound: number[]; rate: number; speed: number }[] = [];
+    Object.assign(window, { played });
+    const { start } = AudioBufferSourceNode.prototype;
+    AudioBufferSourceNode.prototype.start = function (...when) { if (this.context instanceof AudioContext) played.push({ sound: [...this.buffer!.getChannelData(0)], rate: this.buffer!.sampleRate, speed: this.playbackRate.value }); start.apply(this, when); };
+  });
+  const heard = () => page.evaluate(() => (window as unknown as { played: { sound: number[]; rate: number; speed: number }[] }).played);
+  // Hold each fade still as it starts, so that a slow machine can't miss it.
+  await page.evaluate(() => {
+    const { animate } = Element.prototype;
+    Element.prototype.animate = function (frames, options) { const a = animate.call(this, frames, options); if ((options as KeyframeAnimationOptions).pseudoElement === '::view-transition-old(root)' && !('go' in window)) a.pause(); return a; };
+  });
+  const before = await look();
+  assert.ok(before.side.solid < 0.8, 'you can see through the sidebar');
+
+  await button.click();
+  const fading = () => page.waitForFunction(() => document.getAnimations().some((a) => (a.effect as KeyframeEffect).pseudoElement === '::view-transition-old(root)'));
+  await fading();
+  const hold = async (time: number, right: (now: Look) => boolean) => { await page.evaluate((time) => { for (const a of document.getAnimations()) if ((a.effect as KeyframeEffect).pseudoElement === '::view-transition-old(root)') a.currentTime = time; }, time); return see(right); };
+  const finish = async () => { await page.evaluate(() => { for (const a of document.getAnimations()) if ((a.effect as KeyframeEffect).pseudoElement === '::view-transition-old(root)') a.finish(); }); await still(); };
+  const [first, half] = [await hold(0, (now) => near(now, before) && now.side.solid > 0.99), await hold(110, between)];
+  await finish();
+  const after = await see((now) => !between(now) && !near(now, before) && now.side.solid < 0.8);
+  assert.equal(await isDark(), !start);
+  const played = await heard();
+  assert.equal(played.length, 1, 'the button snaps once');
+  const { sound, rate, speed } = played[0]!;
+  const loudest = (from: number, to = 1) => sound.slice(from * rate, to * rate).reduce((most, v) => Math.max(most, Math.abs(v)), 0);
+  const strength = (pitch: number) => { let [x, y] = [0, 0]; sound.forEach((v, i) => { x += v * Math.cos((2 * Math.PI * pitch * i) / rate); y += v * Math.sin((2 * Math.PI * pitch * i) / rate); }); return x * x + y * y; };
+  const share = (from: number, to: number) => { let [part, all] = [0, 0]; for (let p = 50; p < 12_000; p += 50) { const s = strength(p); all += s; if (p >= from && p < to) part += s; } return part / all; };
+  assert.ok(loudest(0) > 0.05 && loudest(0) < 0.2 && Math.abs(speed - 1) <= 0.0401, `quiet: ${loudest(0)}`);
+  assert.ok(share(0, 1000) < 0.01 && share(7000, 12_000) < 0.02, 'no thump, and nothing harsh');
+  assert.ok(loudest(0.03, 0.04) > loudest(0) * 0.03 && loudest(0.2) < loudest(0) * 0.01, 'it fades away');
+  const shades = JSON.stringify({ before, first, half, after });
+  assert.ok(Math.abs(first.chat.bright - before.chat.bright) < 4, `it starts from how it was: ${shades}`);
+  assert.ok(Math.abs(half.chat.bright - (before.chat.bright + after.chat.bright) / 2) < 25, `it's halfway, halfway through: ${shades}`);
+  assert.ok(Math.abs(after.chat.bright - before.chat.bright) > 150, shades);
+  assert.ok(first.side.solid > 0.99 && after.side.solid < 0.8, `the sidebar is covered, then see-through again: ${shades}`);
+
+  // Click again halfway, and it turns around from right there. These are plain clicks at a spot, so the button has to be what's under the pointer.
+  const { x, y, width, height: tall } = (await button.boundingBox())!;
+  const click = () => page.mouse.click(x + width / 2, y + tall / 2);
+  await click();
+  await fading();
+  const there = await hold(110, between);
+  await click();
+  await page.locator(start ? '.moon' : '.sun').waitFor();
+  const turned = [await hold(0, (now) => near(now, there)), await hold(55, (now) => !near(now, there)), await hold(109, (now) => near(now, after))].map((l) => l.chat.bright);
+  assert.ok(Math.abs(turned[0]! - there.chat.bright) < 4 && Math.abs(turned[1]! - there.chat.bright) > 10 && Math.abs(turned[2]! - after.chat.bright) < 4, `it goes back from there, without a jump: ${JSON.stringify({ there, turned, after })}`);
+  await finish();
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, !start);
+  assert.ok(near(await see((now) => near(now, after)), after), 'and it ends up how it was');
+
+  // However fast the clicks come, every one counts.
+  await page.evaluate(() => { Object.assign(window, { go: true }); });
+  for (let i = 0; i < 5; i++) { await click(); assert.equal(await page.locator('.sun').count(), Number(i % 2 ? !start : start), `click ${i + 1}`); }
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, start);
+  await still();
+  assert.equal(await isDark(), start);
+  // Now and then one lands on the page itself, just before a fade. The button still gets it, but only if that's where it was.
+  const suns = await button.evaluate(async (button, { x, y }) => {
+    const suns: number[] = [], note = async () => { await Promise.resolve(); suns.push(document.querySelectorAll('.sun').length); };
+    const stray = (clientX: number, clientY: number) => { document.documentElement.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX, clientY })); return note(); };
+    button.click();
+    await note();
+    await stray(x, y);
+    await stray(x + 400, y - 200);
+    await stray(x, y);
+    return suns;
+  }, { x: x + width / 2, y: y + tall / 2 });
+  assert.deepEqual(suns, [!start, start, start, !start].map(Number));
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, !start);
+  await still();
+
+  // With Reduce Motion on, it just switches.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await button.click();
+  await page.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, start);
+  assert.equal(await page.evaluate(() => document.getAnimations().filter((a) => (a.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition')).length), 0);
+  assert.equal((await heard()).length, 12, 'and once for every click');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
 test('the preview screenshot button attaches a picture', { skip }, async () => {

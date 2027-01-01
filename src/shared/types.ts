@@ -22,11 +22,17 @@ export interface Conversation {
   effort: Effort;
   /** Claude Code's own session id, used to resume after a restart. */
   sessionId?: string;
+  /** That session is a copy Parley made by starting before you pressed Send. Once another has replaced it, it can go. */
+  copied?: boolean;
   createdAt: number;
   updatedAt: number;
   preview: string;
   unread: boolean;
   status: Status;
+  /** Its globe's place on the ring of colors, from 0 to 1. The same for every conversation in a project. */
+  color: number;
+  /** Folders you added. The agent may use them just as it does the project. */
+  folders?: string[];
 }
 
 export interface Attachment {
@@ -36,6 +42,9 @@ export interface Attachment {
   /** Small data URL for images, shown in the thread. */
   thumb?: string;
 }
+
+/** The type of an attachment that is a whole folder. */
+export const FOLDER = 'inode/directory';
 
 /** An attachment on its way in. Pasted data has no path yet. */
 export interface Upload {
@@ -116,7 +125,12 @@ export type EngineEvent =
   | { type: 'terminals'; conversationId: string; terminals: TerminalInfo[] }
   | { type: 'term-data'; terminalId: string; data: string; end: number }
   | { type: 'term-exit'; terminalId: string }
-  | { type: 'agent-info'; commands: SlashCommand[]; models: ModelOption[] };
+  | { type: 'agent-info'; commands: SlashCommand[]; models: ModelOption[] }
+  /** Claude has started on the message you're writing, or what it had done was used or thrown away. */
+  | { type: 'ahead'; conversationId: string; on: boolean };
+
+/** Why Claude hasn't started on a message early: your own hooks would run, Claude Code is too old, or it's just not the moment. */
+export type EarlyStart = 'started' | 'hooks' | 'unknown' | 'no';
 
 /** An open terminal, named after its shell: "zsh", then "zsh 2". */
 export interface TerminalInfo { id: string; name: string }
@@ -138,7 +152,13 @@ export interface Engine {
   create(cwd: string): Promise<Conversation>;
   remove(id: string): Promise<void>;
   rename(id: string, title: string): Promise<void>;
+  /** Gives its whole project a color, so every conversation there. */
+  setColor(id: string, color: number): Promise<void>;
   markRead(id: string): Promise<void>;
+  /** You look like you're about to say something here, so have Claude Code started by the time you do. */
+  getReady(id: string): Promise<void>;
+  /** Start on a message before it's sent. Until then Claude can only look at files. An empty one throws away what was started. */
+  thinkAhead(id: string, text: string): Promise<EarlyStart>;
   send(id: string, text: string, uploads: Upload[]): Promise<void>;
   stop(id: string): Promise<void>;
   answer(id: string, askId: string, decision: Decision): Promise<void>;
@@ -162,7 +182,7 @@ export interface Engine {
 }
 
 export const ENGINE_METHODS = [
-  'health', 'list', 'items', 'create', 'remove', 'rename', 'markRead', 'send', 'stop', 'answer',
+  'health', 'list', 'items', 'create', 'remove', 'rename', 'setColor', 'markRead', 'getReady', 'thinkAhead', 'send', 'stop', 'answer',
   'setTrust', 'setModel', 'setEffort', 'agentInfo', 'findFiles', 'changes', 'startTracking', 'discard', 'commit',
   'termList', 'termNew', 'termOpen', 'termInput', 'termResize', 'termClose',
 ] as const satisfies readonly (keyof Engine)[];
@@ -173,15 +193,25 @@ export const THEMES: readonly Theme[] = ['system', 'light', 'dark'];
 
 /** Things only the desktop shell can do. */
 export interface Shell {
-  pickFolder(): Promise<string | null>;
+  /** Choose a project to work on, or a folder to add to the conversation. */
+  pickFolder(purpose?: 'project' | 'add'): Promise<string | null>;
   openExternal(url: string): Promise<void>;
   /** Photograph part of the window. Null where unsupported. */
   capture(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;
   pathForFile(file: File): string;
-  /** Null where it can't be chosen. */
-  theme(): Promise<Theme | null>;
-  setTheme(theme: Theme): Promise<void>;
+  /** Says whether that makes it dark. */
+  setTheme(theme: Theme): Promise<boolean>;
+  /** Asks for the microphone the first time. False if the answer was, or is still, no. */
+  allowMicrophone(): Promise<boolean>;
+  /** Get speech to text ready while you're talking. The first time, that means downloading its model. */
+  readySpeech(): Promise<void>;
+  /** How much of the model has arrived, from 0 to 1, or null when it isn't being downloaded. */
+  speechProgress(): Promise<number | null>;
+  /** Write down what was said. The sound is 16,000 numbers a second, and never leaves the Mac. */
+  writeDown(audio: Float32Array): Promise<string>;
+  canSetTheme: boolean;
   canCapture: boolean;
+  canDictate: boolean;
 }
 
 export interface Bridge { engine: Engine; shell: Shell; onEvent(fn: (e: EngineEvent) => void): () => void }

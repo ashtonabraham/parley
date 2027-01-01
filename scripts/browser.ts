@@ -48,7 +48,7 @@ const pythonPty: SpawnPty = ({ shell, cwd, env, cols, rows }) => {
   };
 };
 
-export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?: number; command?: string; pick?: () => string }) {
+export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?: number; command?: string; pick?: (purpose?: 'project' | 'add') => string }) {
   const bin = path.join(opts.dir, 'trash');
   await mkdir(bin, { recursive: true });
   const engine = new ParleyEngine({ dir: opts.dir, env: opts.env ?? process.env, command: opts.command, spawnPty: pythonPty, trash: (p) => rename(p, path.join(bin, `${Date.now()}-${path.basename(p)}`)) });
@@ -64,7 +64,7 @@ export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?:
     };
     window.parley = {
       engine: Object.fromEntries(${JSON.stringify(ENGINE_METHODS)}.map((m) => [m, (...args) => post(m, args)])),
-      shell: { pickFolder: () => post('pick', []), openExternal: async (u) => { window.open(u, '_blank', 'noopener'); }, capture: async () => null, pathForFile: () => '', theme: async () => null, setTheme: async () => {}, canCapture: false },
+      shell: { pickFolder: (purpose) => post('pick', [purpose]), openExternal: async (u) => { window.open(u, '_blank', 'noopener'); }, capture: async () => null, pathForFile: () => '', setTheme: async () => false, allowMicrophone: async () => false, readySpeech: async () => {}, speechProgress: async () => null, writeDown: async () => '', canDictate: false, canSetTheme: false, canCapture: false },
       onEvent(fn) { const s = new EventSource('/events?token=${token}'); s.onmessage = (e) => fn(JSON.parse(e.data)); return () => s.close(); },
     };`;
 
@@ -84,7 +84,7 @@ export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?:
       let reply: object;
       try {
         if (method !== 'pick' && !ENGINE_METHODS.includes(method)) throw new Error('Unknown method');
-        reply = { ok: true, value: method === 'pick' ? (opts.pick?.() ?? process.cwd()) : await (engine as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
+        reply = { ok: true, value: method === 'pick' ? (opts.pick?.(args[0]) ?? process.cwd()) : await (engine as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
       } catch (err) { reply = { ok: false, error: (err as Error).message }; }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
       return;
