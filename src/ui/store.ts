@@ -40,6 +40,10 @@ export interface State {
   commands: SlashCommand[];
   models: ModelOption[];
   toast: string | null;
+  /** Whether Claude may start on a message before you send it. */
+  early: boolean;
+  /** The conversation where it has. */
+  started: string | null;
 }
 
 function savedPanels(): State['panels'] {
@@ -48,11 +52,13 @@ function savedPanels(): State['panels'] {
     return Object.fromEntries(saved.map(([id, open]) => [id, open.filter((p) => PANELS.includes(p))]));
   } catch { return {}; }
 }
+/** Off unless you turn it on, because a wrong guess uses some of your plan. */
+function savedEarly(): boolean { try { return localStorage.getItem('early') === 'on'; } catch { return false; } }
 function savedSidebar(): boolean { try { return localStorage.getItem('sidebar') !== 'hidden'; } catch { return true; } }
 
 let state: State = {
   ready: false, health: null, conversations: [], items: {}, selected: null, project: null, sidebar: savedSidebar(), panels: savedPanels(), leaving: {}, focusTerminal: false, terminals: {}, terminal: {}, split: {}, shells: [],
-  servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null,
+  servers: {}, changes: {}, drafts: {}, commands: [], models: [], toast: null, early: savedEarly(), started: null,
 };
 const listeners = new Set<() => void>();
 
@@ -119,6 +125,7 @@ window.parley.onEvent((e) => {
     }
     case 'files-touched': scheduleChanges(e.conversationId); break;
     case 'server-found': setState({ servers: { ...state.servers, [e.conversationId]: e.url } }); break;
+    case 'ahead': if (e.on || state.started === e.conversationId) setState({ started: e.on ? e.conversationId : null }); break;
     case 'agent-info': setState({ commands: e.commands, models: e.models }); break;
     case 'terminals': {
       // Typing "exit" hands the keyboard to whichever terminal takes its place.
@@ -225,12 +232,57 @@ export function expectMessage(id: string): void {
   void engine.getReady(id).catch(() => {}); // If something's wrong, you'll hear when you send.
 }
 
+/** What a draft says once it's sent. */
+function wording({ text, comments }: Draft): string {
+  const review = comments.map((c) => `- ${c.path}:${c.line}\n  \`${c.code.trim()}\`\n  ${c.text}`).join('\n');
+  return [text.trim(), review && `Comments on your changes:\n${review}`].filter(Boolean).join('\n\n');
+}
+
+/** Claude starts on your message once you've stopped typing for this long, and no more than this many times for one message. */
+const PAUSE = 900, TRIES = 3;
+/** The message Claude was last asked to start on, and everything that would make its answer a different one. */
+const early = { id: '', key: '', timer: undefined as ReturnType<typeof setTimeout> | undefined };
+const tries = new Map<string, number>();
+/** Projects where it can't, so it isn't tried at every pause. */
+const never = new Set<string>();
+
+/**
+ * You've written something, or gone somewhere else. What Claude had started on is no use if the message has
+ * changed, and once you pause it can start on the new one. If you're `sure`, pointing at Send, there's no need to wait.
+ */
+export function mull(id: string | null, sure = false): void {
+  clearTimeout(early.timer);
+  if (id && sending.has(id)) return; // Sending uses what was started.
+  const c = state.conversations.find((x) => x.id === id), draft = id ? draftOf(state, id) : EMPTY, text = wording(draft);
+  if (id && !text) tries.delete(id);
+  // A command could do anything, and a message that stops at a comma isn't finished.
+  const fit = c && state.early && c.status === 'idle' && !never.has(c.cwd) && !draft.uploads.length && text.length > 1 && !/^\/|[,;:(–—-]$/.test(text);
+  const key = fit ? [id, c.trust, c.model, c.effort, text].join('\n') : '';
+  if (key === early.key && !(key && sure && state.started !== id)) return;
+  if (key !== early.key && early.key) { early.key = ''; void engine.thinkAhead(early.id, '').catch(() => {}); }
+  const tried = tries.get(id!) ?? 0;
+  if (!key || (tried >= TRIES && !sure)) return;
+  early.timer = setTimeout(() => {
+    Object.assign(early, { id, key });
+    tries.set(id!, tried + 1);
+    void engine.thinkAhead(id!, text).then((how) => {
+      if (how !== 'hooks' && how !== 'unknown') return;
+      never.add(c!.cwd);
+      toast(how === 'hooks' ? 'Claude can’t start early in this project. You have hooks set up, and they’d run for a message you haven’t sent.' : 'Claude can’t start early with this version of Claude Code. Update it, then try again.');
+    }, () => {}); // Sending works as it always has.
+  }, sure ? 0 : PAUSE);
+}
+export function setEarly(on: boolean): void {
+  never.clear();
+  setState({ early: on });
+  try { localStorage.setItem('early', on ? 'on' : 'off'); } catch { /* It still changes for now. */ }
+}
+
 export async function sendDraft(id: string): Promise<void> {
   if (sending.has(id)) return;
-  const draft = draftOf(state, id);
-  const review = draft.comments.map((c) => `- ${c.path}:${c.line}\n  \`${c.code.trim()}\`\n  ${c.text}`).join('\n');
-  const text = [draft.text.trim(), review && `Comments on your changes:\n${review}`].filter(Boolean).join('\n\n');
+  const draft = draftOf(state, id), text = wording(draft);
   if (!text && !draft.uploads.length) return;
+  clearTimeout(early.timer);
   sending.set(id, draft);
   try { await engine.send(id, text, draft.uploads); setState(arrived(id)); } catch (err) {
     if (!sending.delete(id)) editDraft(id, draft); // Never lose what someone typed.

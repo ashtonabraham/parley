@@ -688,7 +688,8 @@ test('every menu opens inside the window, even at its smallest', { skip }, async
       await trigger.click();
       const [small, box] = await grow();
       const button = (await trigger.boundingBox())!;
-      assert.ok(small.width < box.width / 3 && small.x + small.width > button.x && small.x < button.x + button.width && Math.abs(small.y - button.y) < 60, `${name} grows out of its button`);
+      const meets = (at: 'x' | 'y', size: 'width' | 'height') => small[at] + small[size] > button[at] && small[at] < button[at] + button[size];
+      assert.ok(small.width < box.width / 3 && meets('x', 'width') && meets('y', 'height'), `${name} grows out of its button`);
       assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `${name} is cut off at ${size.width} wide`);
       seen.push(name);
       await page.keyboard.press('Escape');
@@ -1648,6 +1649,83 @@ test('Claude Code is started when you reach for the message box or type, not whe
   await asked(2);
   assert.deepEqual(calls, [b, a]);
   page.off('request', note);
+});
+
+test('Claude can start before you send: off unless you turn it on, once you pause, and only if the message is still the same', { skip }, async () => {
+  const box = page.locator('#composer'), send = page.getByRole('button', { name: 'Send' }), started = page.locator('.send[data-started]');
+  const asked = (words: string) => mock.requests.filter((r: { messages: unknown }) => JSON.stringify(r.messages).includes(words)).length;
+  const soon = async (is: () => boolean) => { for (let i = 0; i < 200 && !is(); i++) await page.waitForTimeout(25); assert.ok(is()); };
+  const turn = async (on: boolean) => {
+    await page.locator('.composer').getByRole('button', { name: 'Model' }).click();
+    const item = page.getByRole('menuitemcheckbox', { name: /Start before you send/ });
+    assert.equal(await item.getAttribute('aria-checked'), String(!on));
+    await item.click();
+    assert.equal(await item.getAttribute('aria-checked'), String(on), 'the menu stays open to show it');
+    await page.keyboard.press('Escape');
+  };
+  await page.mouse.move(660, 300);
+  await another();
+  await write('Is the kettle on');
+  await page.waitForTimeout(1500);
+  assert.equal(asked('Is the kettle on'), 0, 'it’s off to begin with');
+
+  await turn(true);
+  await started.waitFor();
+  await soon(() => asked('Is the kettle on') === 1);
+  assert.equal(await page.locator('.mine').count(), 0);
+  await box.press('Enter');
+  await page.locator('.theirs').last().getByText('Happy to help').waitFor();
+  await idle();
+  assert.equal(asked('Is the kettle on'), 1, 'its reply is the one that was already on its way');
+  assert.equal(await started.count(), 0);
+
+  // Another word and it's thrown away. Three tries for one message are enough, and commands are never tried.
+  await page.reload();
+  await page.locator('.mine').last().waitFor();
+  for (const [i, words] of ['Now the first', 'Now the second', 'Now the third'].entries()) {
+    await write(words);
+    await started.waitFor();
+    await box.press('End');
+    await box.pressSequentially('x');
+    await started.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.mine').count(), 1, `try ${i + 1}`);
+  }
+  await write('Now the fourth');
+  await page.waitForTimeout(1400);
+  assert.equal(asked('Now the fourth'), 0);
+  await send.hover();
+  await started.waitFor(); // Pointing at Send means it's as good as sent.
+  await page.mouse.move(660, 300);
+  await write('');
+  await started.waitFor({ state: 'detached' });
+  await write('/compact');
+  await page.waitForTimeout(1400);
+  assert.equal(await started.count(), 0);
+  await write('');
+
+  // It belongs to the conversation you're in, and goes when you turn it off.
+  await write('Something for later');
+  await started.waitFor();
+  await page.locator('.row:not(.selected) .row-main').first().click();
+  await started.waitFor({ state: 'detached' });
+  await write('Something for now');
+  await started.waitFor();
+  await turn(false);
+  await started.waitFor({ state: 'detached' });
+  await write('Nothing early any more');
+  await page.waitForTimeout(1400);
+  assert.equal(asked('Nothing early any more'), 0);
+
+  // If it can't, it says so once.
+  await page.evaluate(() => { const w = window as unknown as { asks: number }; w.asks = 0; window.parley.engine.thinkAhead = async (_id, text) => { if (text) w.asks++; return 'hooks'; }; });
+  await turn(true);
+  await page.getByText('You have hooks set up').waitFor();
+  await write('And another one');
+  await page.waitForTimeout(1400);
+  assert.equal(await page.evaluate(() => (window as unknown as { asks: number }).asks), 1);
+  await turn(false);
+  await write('');
+  await page.reload();
 });
 
 test('nothing went wrong in the console along the way', { skip }, () => { assert.deepEqual(problems, []); });

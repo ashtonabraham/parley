@@ -22,6 +22,8 @@ export interface Conversation {
   effort: Effort;
   /** Claude Code's own session id, used to resume after a restart. */
   sessionId?: string;
+  /** That session is a copy Parley made by starting before you pressed Send. Once another has replaced it, it can go. */
+  copied?: boolean;
   createdAt: number;
   updatedAt: number;
   preview: string;
@@ -123,7 +125,12 @@ export type EngineEvent =
   | { type: 'terminals'; conversationId: string; terminals: TerminalInfo[] }
   | { type: 'term-data'; terminalId: string; data: string; end: number }
   | { type: 'term-exit'; terminalId: string }
-  | { type: 'agent-info'; commands: SlashCommand[]; models: ModelOption[] };
+  | { type: 'agent-info'; commands: SlashCommand[]; models: ModelOption[] }
+  /** Claude has started on the message you're writing, or what it had done was used or thrown away. */
+  | { type: 'ahead'; conversationId: string; on: boolean };
+
+/** Why Claude hasn't started on a message early: your own hooks would run, Claude Code is too old, or it's just not the moment. */
+export type EarlyStart = 'started' | 'hooks' | 'unknown' | 'no';
 
 /** An open terminal, named after its shell: "zsh", then "zsh 2". */
 export interface TerminalInfo { id: string; name: string }
@@ -150,6 +157,8 @@ export interface Engine {
   markRead(id: string): Promise<void>;
   /** You look like you're about to say something here, so have Claude Code started by the time you do. */
   getReady(id: string): Promise<void>;
+  /** Start on a message before it's sent. Until then Claude can only look at files. An empty one throws away what was started. */
+  thinkAhead(id: string, text: string): Promise<EarlyStart>;
   send(id: string, text: string, uploads: Upload[]): Promise<void>;
   stop(id: string): Promise<void>;
   answer(id: string, askId: string, decision: Decision): Promise<void>;
@@ -173,7 +182,7 @@ export interface Engine {
 }
 
 export const ENGINE_METHODS = [
-  'health', 'list', 'items', 'create', 'remove', 'rename', 'setColor', 'markRead', 'getReady', 'send', 'stop', 'answer',
+  'health', 'list', 'items', 'create', 'remove', 'rename', 'setColor', 'markRead', 'getReady', 'thinkAhead', 'send', 'stop', 'answer',
   'setTrust', 'setModel', 'setEffort', 'agentInfo', 'findFiles', 'changes', 'startTracking', 'discard', 'commit',
   'termList', 'termNew', 'termOpen', 'termInput', 'termResize', 'termClose',
 ] as const satisfies readonly (keyof Engine)[];

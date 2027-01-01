@@ -77,9 +77,10 @@ const keepPress = {
   },
 };
 
-export function Menu({ label, options, value, onPick, children, className = '', align = 'start', up = false }: {
+export function Menu({ label, options, value, onPick, children, foot, className = '', align = 'start', up = false }: {
   label: string; options: MenuOption[]; value?: string; onPick: (value: string) => void; children: ReactNode;
-  className?: string; align?: 'start' | 'end'; up?: boolean;
+  /** Goes at the end, and stays in view when the rest scrolls. */
+  foot?: ReactNode; className?: string; align?: 'start' | 'end'; up?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -125,10 +126,16 @@ export function Menu({ label, options, value, onPick, children, className = '', 
               {o.value === value && <Icon name="check" />}
             </button>
           ))}
+          {foot && <div className="foot">{foot}</div>}
         </div>
       )}
     </div>
   );
+}
+
+/** Something in a menu to turn on or off. The menu stays open, so you can see that it did. */
+export function Switch({ label, about, on, onTurn }: { label: string; about: string; on: boolean; onTurn: (on: boolean) => void }) {
+  return <button type="button" role="menuitemcheckbox" aria-checked={on} className="switch" onClick={() => onTurn(!on)}><span><b>{label}</b><small>{about}</small></span><i /></button>;
 }
 
 /** Edit a name in place: Return or clicking away saves, Escape cancels. */

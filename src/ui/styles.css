@@ -268,6 +268,13 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .menu small { font-size: 12px; line-height: 1.35; color: var(--ink-2); overflow-wrap: anywhere; }
 .menu kbd { font: inherit; font-size: 13px; padding-left: 14px; color: var(--ink-2); }
 .menu-icon { width: 26px; display: grid; place-items: center; color: var(--ink-2); }
+.menu .foot { position: sticky; bottom: -5px; margin: 5px -5px -5px; padding: 5px; border-top: 0.5px solid var(--line); background: var(--float); }
+.switch i { flex: none; width: 32px; height: 19px; padding: 2px; border-radius: 10px; background: color-mix(in srgb, var(--ink) 20%, transparent); transition: background-color 0.24s; }
+.switch i::after { content: ''; display: block; width: 15px; height: 15px; border-radius: 8px; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); transition: translate 0.28s cubic-bezier(0.32, 0.72, 0, 1), width 0.18s; }
+.switch:active i::after { width: 18px; }
+.switch[aria-checked='true'] i { background: var(--accent); }
+.switch[aria-checked='true'] i::after { translate: 13px; }
+.switch[aria-checked='true']:active i::after { translate: 10px; }
 /* A project's color, chosen from the menu of any conversation in it. */
 .colors { display: grid; grid-template-columns: repeat(6, 28px); justify-content: space-between; margin-top: 5px; padding: 8px 4px 2px; border-top: 0.5px solid var(--line); }
 .colors p { grid-column: 1 / -1; width: 0; min-width: 100%; padding: 0 5px 4px; font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -442,6 +449,10 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @keyframes spinner { to { rotate: 1turn; } }
 .send { display: grid; place-items: center; width: 27px; height: 27px; margin: 3.5px; flex: none; border-radius: 50%; background: var(--accent); color: #fff; transition: background-color 0.25s, color 0.25s, opacity 0.2s 0.16s, visibility 0.2s 0.16s; }
+/* Claude has started on what's in the box. */
+.send { position: relative; }
+.send::after { content: ''; position: absolute; inset: -2.5px; padding: 1.5px; border-radius: 50%; background: conic-gradient(transparent 12%, color-mix(in oklab, var(--accent) 70%, #fff)); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); opacity: 0; pointer-events: none; transition: opacity 0.35s; }
+.send[data-started]::after { opacity: 1; animation: spinner 1.6s linear infinite; }
 .send:disabled { opacity: 1; background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink-2); }
 .gap { flex: 1; }
 .composer-foot { display: flex; gap: 8px; margin: 5px 0 0 43px; }
@@ -545,4 +556,4 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 @media (max-width: 1180px) { .app.with-panel { --sidebar: 232px; } }
 @media (max-width: 1000px) { .with-panel .sidebar { margin-left: calc(var(--sidebar) * -1); visibility: hidden; } .with-panel .tuck { display: none; } .with-panel .top { padding-left: 88px; } }
 @media (max-width: 860px) { .app { --sidebar: 232px; } }
-@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: 3s !important; transition: none !important; } .mark.running, .menu { animation: none; } .antic { display: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: 3s !important; transition: none !important; } .mark.running, .menu, .send[data-started]::after { animation: none; } .antic { display: none !important; } }

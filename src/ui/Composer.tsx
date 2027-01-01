@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { FOLDER, type Conversation, type Effort, type Trust } from '../shared/types.ts';
 import { Arm, Robot } from './Antics.tsx';
-import { Badge, EFFORT, Icon, Menu, projectName, TRUST, type MenuOption } from './bits.tsx';
+import { Badge, EFFORT, Icon, Menu, projectName, Switch, TRUST, type MenuOption } from './bits.tsx';
 import { toUpload } from './files.ts';
 import { handOver, MicIcon } from './MicIcon.tsx';
-import { attempt, draftOf, editDraft, engine, expectMessage, getState, sendDraft, shell, useStore } from './store.ts';
+import { attempt, draftOf, editDraft, engine, expectMessage, getState, mull, sendDraft, setEarly, shell, useStore } from './store.ts';
 import { TrustIcon } from './TrustIcon.tsx';
 import { weave } from './voice.ts';
 import { Voice } from './Voice.tsx';
@@ -30,6 +30,8 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
   const models = useStore((s) => s.models);
   const commands = useStore((s) => s.commands);
   const tracked = useStore((s) => s.changes[c.id]?.repo);
+  const early = useStore((s) => s.early);
+  const started = useStore((s) => s.started === c.id);
   const [hints, setHints] = useState<Hint[]>([]);
   const [at, setAt] = useState(0);
   const [caret, setCaret] = useState(0);
@@ -45,6 +47,8 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
   const ready = draft.text.trim() || draft.uploads.length || draft.comments.length;
 
   useEffect(() => { input.current?.focus(); }, [c.id]);
+  useEffect(() => { mull(c.id); }, [draft, c.id, c.status, c.trust, c.model, c.effort, early]);
+  useEffect(() => () => mull(null), []);
   useLayoutEffect(() => { if (!talking && mic.current) back.current?.(mic.current); back.current = null; }, [talking]);
   useLayoutEffect(() => {
     const el = input.current!;
@@ -164,7 +168,7 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
           {shell.canDictate && <button type="button" ref={mic} className="mic" aria-label="Dictate" title="Dictate (⌘D)" onClick={() => { setTalking({ id: c.id, at: input.current!.selectionEnd }); expectMessage(c.id); }}><MicIcon shape="mic" /></button>}
           {c.status !== 'idle' && !ready
             ? <button type="button" className="send stop" aria-label="Stop" title="Stop (⌘.)" onClick={() => void attempt(engine.stop(c.id))}><Icon name="stop" size={18} /></button>
-            : <button type="button" className="send" aria-label="Send" title="Send" disabled={!ready} onClick={() => void sendDraft(c.id)}><Icon name="up" size={17} /></button>}
+            : <button type="button" className="send" aria-label="Send" title={started ? 'Send. Claude has already started.' : 'Send'} data-started={started || undefined} disabled={!ready} onPointerEnter={() => mull(c.id, true)} onClick={() => void sendDraft(c.id)}><Icon name="up" size={17} /></button>}
           {talking?.id === c.id && <Voice key={c.id} onText={said(c.id, talking.at)} onClose={quiet(c.id)} />}
         </div>
       </div>
@@ -181,7 +185,8 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
           </Menu>
         )}
         {models.length > 0 && (
-          <Menu label="Model" className="chip" up align="end" value={c.model} onPick={(v) => void attempt(engine.setModel(c.id, v))} options={models.map((m) => ({ value: m.value, label: m.name, about: m.description }))}>
+          <Menu label="Model" className="chip" up align="end" value={c.model} onPick={(v) => void attempt(engine.setModel(c.id, v))} options={models.map((m) => ({ value: m.value, label: m.name, about: m.description }))}
+            foot={<Switch label="Start before you send" about="When you pause, Claude starts on your message, so its reply comes sooner. It only reads files until you press Send. Wrong guesses use some of your plan." on={early} onTurn={setEarly} />}>
             <Robot />{modelName}<Icon name="down" size={12} />
           </Menu>
         )}

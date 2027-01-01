@@ -4,7 +4,7 @@ Parley is an interface for Claude Code. It does not call a model itself: it runs
 
 ```
  Interface (React)            src/ui        sandboxed, no Node access
-        │  27 typed calls ↓   events ↑      src/shared/types.ts
+        │  28 typed calls ↓   events ↑      src/shared/types.ts
  Desktop shell (Electron)     src/main      windows, menus, notifications
         │
  Engine (plain Node)          src/core      knows nothing about Electron
@@ -18,7 +18,7 @@ The line that matters is between the engine and everything else. The engine impo
 
 ## Talking to Claude Code
 
-Claude Code can speak newline-delimited JSON on stdin and stdout. Chat messages go each way, and so do *control* messages, a small request and response protocol. Parley sends "change model", "change effort" and "interrupt". Claude Code sends "may I use this tool?" and waits for the answer. `src/core/agent.ts` is the only file that knows this format. Everything past it sees thirteen event types such as `text-delta`, `ask` and `turn-end`.
+Claude Code can speak newline-delimited JSON on stdin and stdout. Chat messages go each way, and so do *control* messages, a small request and response protocol. Parley sends "change model", "change effort" and "interrupt". Claude Code sends "may I use this tool?" and waits for the answer. `src/core/agent.ts` is the only file that knows this format. Everything past it sees fourteen event types such as `text-delta`, `ask` and `turn-end`.
 
 Details that shaped it:
 
@@ -28,6 +28,18 @@ Details that shaped it:
 - **Names come from Claude Code too.** It can title a conversation from a short description. Parley sends the opening and the latest messages, after the first reply and then less and less often. A name you typed yourself is never replaced. It won't take instructions on how long a title should be, so `shortName` drops words from the end until it fits on one line of the sidebar.
 - **Quiet processes are closed** after 15 minutes and resumed by your next message, so twenty old conversations don't mean twenty processes.
 - **A process is started before it's needed.** With real settings and plugins, starting takes a quarter to half a second, which used to be part of the wait for a reply. Now it happens when you make a conversation, move the pointer to the message box or start typing. Nothing is sent to a model, so it uses none of your plan. Only one process you haven't used yet is kept at a time, looking at a conversation starts nothing, and if starting early fails it's quiet: sending tries again and says what's wrong.
+
+### Starting before you press Send
+
+This is off unless you turn it on, at the bottom of the Model menu. When you pause for about a second, or point at Send, Claude gets the message as it stands. If that's what you send, its reply is already on the way. If not, it's thrown away. `src/core/ahead.ts` runs one such guess at a time, with these rules:
+
+- **It happens in a copy.** `--fork-session` copies the conversation, so the real one never hears about a message you didn't send. If you do send it, the copy becomes the conversation. The session you began with is kept, and copies in between are deleted once the next one is known to contain everything in them.
+- **It only looks at files.** Claude Code asks Parley before every tool, through a `PreToolUse` hook, whatever your settings or the mode allow. `Read`, `Glob` and `Grep` go ahead. Anything else waits until you press Send, and is then allowed or asked about as usual. If Parley goes away while something is waiting, it never runs.
+- **It proves the hook works first.** Claude Code has to call a second hook, `UserPromptSubmit`, before it begins. If it hasn't, the copy is stopped before the model is asked anything.
+- **It doesn't set off your own hooks.** They would run for a message you haven't sent, so if you have any, in settings or a plugin, Claude waits for Send and Parley says why.
+- **It stays out of the way of things a copy would lose**: a command running in the background, a permission given for this session, or an MCP tool that may have something open.
+- **Nothing is left behind.** Changing the message, mode, model or effort, going to another conversation, quitting, or two minutes passing stops the copy and deletes its transcript. The one exception is Parley itself being killed: that transcript stays until Claude Code clears its old sessions.
+- **It costs something.** A guess you don't use still counts toward your plan, so there are at most three for one message, plus one when you point at Send.
 
 ## Decisions
 

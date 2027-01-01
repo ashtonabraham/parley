@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { Effort, ModelOption, SlashCommand, Trust } from '../shared/types.ts';
 
@@ -23,11 +25,17 @@ export type AgentEvent =
   | { type: 'ask'; requestId: string; toolId: string; tool: string; input: Record<string, unknown>; suggestions?: unknown[] }
   | { type: 'ask-cancelled'; requestId: string }
   | { type: 'trust'; trust: Trust }
+  | { type: 'hook' }
   | { type: 'turn-end'; ok: boolean; durationMs: number; problem?: 'signed-out' | 'lost-session' | 'error'; message?: string }
   | { type: 'exit'; code: number | null; stderr: string };
 
 const MODES: Record<Trust, string> = { ask: 'default', edits: 'acceptEdits', plan: 'plan' };
 const TRUST: Record<string, Trust> = { default: 'ask', acceptEdits: 'edits', plan: 'plan' };
+
+/** All a gated agent may do. They only look at files. */
+const LOOKING = new Set(['Read', 'Glob', 'Grep']);
+/** Your own commands for these have already run by the time it's started. */
+const STARTING = new Set(['SessionStart', 'Setup']);
 
 export interface AgentOptions {
   command: string;
@@ -37,6 +45,10 @@ export interface AgentOptions {
   model: string;
   effort: Effort;
   resume?: string;
+  /** An id for its session. Together with `resume`, that session is copied and left as it is. */
+  session?: string;
+  /** Only let it look at files until `ungate`. */
+  gated?: boolean;
   readableDirs?: string[];
 }
 
@@ -55,6 +67,14 @@ export class Agent {
   private emit: (e: AgentEvent) => void;
   /** Requests of ours that are waiting for an answer. */
   private waiting = new Map<string, (body: Json | null) => void>();
+  /** While it's gated, what lets each tool that's waiting go ahead. */
+  private held: (() => void)[] | null = null;
+  /** Claude Code has shown that it asks us first. */
+  private guarded = false;
+  private first: string;
+  private left = (): void => {};
+  /** Once its process has ended. */
+  readonly gone = new Promise<void>((done) => { this.left = done; });
   alive = true;
 
   constructor(opts: AgentOptions, emit: (e: AgentEvent) => void) {
@@ -70,6 +90,8 @@ export class Agent {
     if (opts.model !== 'default') args.push('--model', opts.model);
     if (opts.effort !== 'default') args.push('--effort', opts.effort);
     if (opts.resume) args.push('--resume', opts.resume);
+    if (opts.session) args.push('--session-id', opts.session, ...(opts.resume ? ['--fork-session'] : []));
+    if (opts.gated) args.push('--include-hook-events');
     for (const dir of opts.readableDirs ?? []) args.push('--add-dir', dir);
 
     this.child = spawn(opts.command, args, { cwd: opts.cwd, env: opts.env });
@@ -79,7 +101,10 @@ export class Agent {
     this.child.stderr.on('data', (d: Buffer) => { this.stderr = (this.stderr + d).slice(-4000); });
     readLines(this.child.stdout, (line) => this.receive(line));
 
-    this.request({ subtype: 'initialize' });
+    // Claude Code asks this before every tool, whatever your settings or the mode allow. If it gets no answer, the tool doesn't run.
+    if (opts.gated) this.held = [];
+    const hooks = { UserPromptSubmit: [{ hookCallbackIds: ['gate'] }], PreToolUse: [{ hookCallbackIds: ['gate'], timeout: 600 }] };
+    this.first = this.request({ subtype: 'initialize', ...(opts.gated ? { hooks } : {}) });
   }
 
   send(content: Json[]): void {
@@ -101,13 +126,26 @@ export class Agent {
   /** Ask Claude Code to name a conversation. Null if it can't, or there's too little to go on. */
   async nameFor(summary: string): Promise<string | null> {
     if (!this.alive) return null;
-    const id = this.request({ subtype: 'generate_session_title', description: summary, persist: false });
-    const body = await new Promise<Json | null>((done) => {
-      this.waiting.set(id, done);
-      setTimeout(() => done(null), 30_000).unref();
-    });
-    this.waiting.delete(id);
+    const body = await this.ask({ subtype: 'generate_session_title', description: summary, persist: false }, 30_000);
     return typeof body?.title === 'string' ? body.title.trim() || null : null;
+  }
+
+  /**
+   * Whether you've set up commands of your own for Claude Code to run when a message is sent, a tool is used or a
+   * reply ends. They can come from your settings, the project's, or a plugin. Null if it's too old to say.
+   */
+  async hasHooks(): Promise<boolean | null> {
+    const [settings, extras] = await Promise.all([this.ask({ subtype: 'get_settings' }, 5000), this.ask({ subtype: 'reload_plugins' }, 5000)]);
+    if (!settings?.effective || !Array.isArray(extras?.plugins)) return null;
+    const plugins = (extras.plugins as Json[]).filter((p) => p.path && p.path !== 'builtin');
+    return runsLater(settings.effective.hooks) || (await Promise.all(plugins.map((p) => pluginHasHooks(p.path)))).some(Boolean);
+  }
+
+  /** Let it do all that it normally may, starting with whatever has been waiting. */
+  ungate(): void {
+    const { held } = this;
+    this.held = null;
+    for (const go of held ?? []) go();
   }
 
   allow(requestId: string, input: Json, updatedPermissions?: unknown[]): void {
@@ -124,9 +162,18 @@ export class Agent {
     timer.unref();
   }
 
+  /** Stop it at once, in the middle of whatever it's doing. */
+  kill(): Promise<void> {
+    if (!this.alive) return this.gone;
+    this.child.kill();
+    const timer = setTimeout(() => this.child.kill('SIGKILL'), 1000);
+    return this.gone.finally(() => clearTimeout(timer));
+  }
+
   private finish(code: number | null, stderr: string): void {
     if (!this.alive) return;
     this.alive = false;
+    this.left();
     for (const done of this.waiting.values()) done(null);
     this.emit({ type: 'exit', code, stderr: stderr.trim() });
   }
@@ -136,6 +183,17 @@ export class Agent {
     const id = `parley-${++this.nextId}`;
     this.write({ type: 'control_request', request_id: id, request });
     return id;
+  }
+  /** Ask it something and wait for the answer. Null if it can't say, or takes too long. */
+  private async ask(request: Json, patience: number): Promise<Json | null> {
+    if (!this.alive) return null;
+    const id = this.request(request);
+    const body = await new Promise<Json | null>((done) => {
+      this.waiting.set(id, done);
+      setTimeout(() => done(null), patience).unref();
+    });
+    this.waiting.delete(id);
+    return body;
   }
   private respond(id: string, response: Json): void {
     this.write({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
@@ -159,7 +217,10 @@ export class Agent {
   }
 
   private onSystem(msg: Json): void {
+    if (msg.subtype === 'hook_started' && !STARTING.has(msg.hook_event)) this.emit({ type: 'hook' });
     if (msg.subtype === 'init') {
+      // By now it should have asked about your message. If it hasn't, it wouldn't ask about tools either.
+      if (this.held && !this.guarded) { void this.kill(); return; }
       this.emit({ type: 'session', sessionId: msg.session_id });
       this.emit({ type: 'turn-start' });
     }
@@ -211,7 +272,7 @@ export class Agent {
   private onReply(res: Json): void {
     const body = res?.response;
     this.waiting.get(res?.request_id)?.(body ?? null);
-    if (!Array.isArray(body?.commands)) return;
+    if (res?.request_id !== this.first || !Array.isArray(body?.commands)) return;
     this.emit({
       type: 'ready',
       commands: body.commands.map((c: Json) => ({ name: c.name, description: c.description ?? '' })),
@@ -223,11 +284,28 @@ export class Agent {
     const r = msg.request;
     if (r.subtype === 'can_use_tool') {
       this.emit({ type: 'ask', requestId: msg.request_id, toolId: r.tool_use_id, tool: r.tool_name, input: r.input ?? {}, suggestions: r.permission_suggestions });
+    } else if (r.subtype === 'hook_callback') {
+      const { hook_event_name: event, tool_name: tool } = r.input ?? {};
+      const go = (): void => this.respond(msg.request_id, {});
+      if (event === 'UserPromptSubmit') this.guarded = true;
+      if (this.held && event !== 'UserPromptSubmit' && !LOOKING.has(tool)) this.held.push(go); else go();
     } else {
       // Always answer, or Claude Code would wait on us forever.
       this.write({ type: 'control_response', response: { subtype: 'error', request_id: msg.request_id, error: `Unsupported request: ${r.subtype}` } });
     }
   }
+}
+
+const runsLater = (hooks: unknown): boolean => !!hooks && Object.entries(hooks).some(([event, run]) => !STARTING.has(event) && (!Array.isArray(run) || run.length > 0));
+
+/** If it isn't clear, then yes. */
+export async function pluginHasHooks(dir: string): Promise<boolean> {
+  const read = async (file: string): Promise<Json> => {
+    const text = await readFile(path.join(dir, file), 'utf8').catch(() => '{}');
+    try { return JSON.parse(text); } catch { return { hooks: { unclear: true } }; }
+  };
+  const [list, about] = await Promise.all([read('hooks/hooks.json'), read('.claude-plugin/plugin.json')]);
+  return runsLater(list.hooks) || (typeof about.hooks === 'string' || Array.isArray(about.hooks) ? about.hooks.length > 0 : runsLater(about.hooks?.hooks ?? about.hooks));
 }
 
 function flatten(content: unknown): string {
