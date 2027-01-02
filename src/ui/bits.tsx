@@ -212,7 +212,7 @@ export function Globe({ color, working, selected }: { color: number; working: bo
   const old = useRef(color);
   useLayoutEffect(() => {
     const shade = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    // The one you're in is white, whatever its color.
+    // The one you're in is the color of its words, whatever its own.
     if (old.current !== color && !selected && !stillness.matches) globe.current!.animate({ stroke: [globeColor(old.current)[shade], globeColor(color)[shade]] }, { duration: 260, easing: 'ease-out' });
     old.current = color;
   }, [color]);

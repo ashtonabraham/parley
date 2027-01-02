@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { Conversation } from '../shared/types.ts';
+import { BLACK, WHITE, type Conversation } from '../shared/types.ts';
 import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, stillness, TRUST, type MenuOption } from './bits.tsx';
 import { playSnap, warmUp } from './snap.ts';
 import { COLORS, globeColor } from './globe.ts';
@@ -19,7 +19,7 @@ export function NewButton({ children, className, label = 'New conversation' }: {
   );
 }
 
-const ProjectDot = ({ color }: { color: number }) => { const { light, dark } = globeColor(color); return <i className="project-dot" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} />; };
+const ProjectDot = ({ color }: { color: number }) => { const { light, dark } = globeColor(color); return <i className={`project-dot ${color === BLACK ? 'black' : color === WHITE ? 'white' : ''}`} style={{ ['--light' as string]: light, ['--dark' as string]: dark }} />; };
 
 /**
  * Colors for a conversation's project. The menu stays open so you can try a few. The check moves to each one
@@ -96,7 +96,7 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
 
 export const Dots = () => <span className="dots" aria-hidden="true"><i /><i /><i /></span>;
 
-const ACCENTS = { blue: 'Blue', purple: 'Purple', pink: 'Pink', orange: 'Orange', green: 'Green', teal: 'Teal', graphite: 'Graphite' };
+const ACCENTS = { blue: 'Blue', purple: 'Purple', pink: 'Pink', orange: 'Orange', green: 'Green', teal: 'Teal', graphite: 'Graphite', black: 'Black', white: 'White' };
 type Accent = keyof typeof ACCENTS;
 function savedAccent(): Accent { try { const a = localStorage.getItem('accent'); return a && Object.hasOwn(ACCENTS, a) ? a as Accent : 'blue'; } catch { return 'blue'; } }
 document.documentElement.dataset.accent = savedAccent(); // Before anything is drawn, so it never flashes blue.

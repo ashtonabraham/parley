@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { ParleyEngine } from '../src/core/engine.ts';
-import { FOLDER, type Item, type Status } from '../src/shared/types.ts';
+import { BLACK, FOLDER, type Item, type Status, WHITE } from '../src/shared/types.ts';
 import { claudePath, mockEnv, tempDir } from './support/claude-env.ts';
 import { startMock } from './support/mock-anthropic.mjs';
 
@@ -311,12 +311,14 @@ test('choosing a color changes the whole project and nothing else, and it is kep
   await engine.setColor(mine[0]!.id, 0.75);
   assert.deepEqual(await colors(), [0.75, other, 0.75]);
   assert.deepEqual((await engine.list()).map((c) => c.updatedAt), order, 'and the list stays in the same order');
-  for (const wrong of [-1, 1, NaN, '0.5' as unknown as number]) await assert.rejects(engine.setColor(mine[0]!.id, wrong), /one of the colors/);
+  for (const only of [BLACK, WHITE]) { await engine.setColor(mine[1]!.id, only); assert.deepEqual(await colors(), [0.75, only, 0.75]); }
+  for (const wrong of [-0.5, -3, 1, NaN, '0.5' as unknown as number, '-1' as unknown as number]) await assert.rejects(engine.setColor(mine[0]!.id, wrong), /one of the colors/);
   await engine.close();
   engine = make();
   await engine.load();
-  assert.deepEqual(await colors(), [0.75, other, 0.75]);
+  assert.deepEqual(await colors(), [0.75, WHITE, 0.75]);
   assert.equal((await engine.create(one)).color, 0.75, 'a new conversation there has it too');
+  assert.equal((await engine.create(two)).color, WHITE);
 });
 
 test('if the agent has lost the session, it starts fresh and still answers', { skip }, async () => {

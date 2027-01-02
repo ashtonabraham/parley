@@ -19,7 +19,7 @@ A Mac app for working with Claude Code the way you'd message a person. You ask, 
 - **Find it again.** Conversations are named after what they're about, and the name keeps up as the work moves on. Double-click a name to choose your own, or right-click for more.
 - **Just the chat.** The arrow at the bottom of the sidebar (⌘B) hides it. The same arrow, in the bottom left corner, brings it back.
 - **One color per project.** Conversations about the same project share a globe color, and the menu above the list shows just one project. Right-click a conversation to choose its project's color.
-- **Your colors.** Parley matches your Mac until you click the sun or moon at the bottom of the sidebar. The dot beside it changes the color theme.
+- **Your colors.** Parley matches your Mac until you click the sun or moon at the bottom of the sidebar. The dot beside it changes the color theme, black and white included.
 - **Run and look.** Each conversation remembers which panels you had open, and has its own terminals, as many as you need, in zsh or bash, with two on show at once if you like. When a dev server starts, there or in Claude's hands, it opens in the preview, and one button attaches a screenshot to your next message.
 
 ![Commenting on a line of a change](docs/review.png)

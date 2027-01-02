@@ -7,7 +7,7 @@ import type {
   AgentItem, AskItem, Attachment, Changes, Conversation, Decision, EarlyStart, Effort, Engine, EngineEvent, Health, Item,
   ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TerminalInfo, TermHistory, ToolItem, Trust, Upload,
 } from '../shared/types.ts';
-import { FOLDER } from '../shared/types.ts';
+import { BLACK, FOLDER, WHITE } from '../shared/types.ts';
 import { Agent, type AgentEvent, type AgentOptions } from './agent.ts';
 import { Ahead } from './ahead.ts';
 import { unusedColor } from './colors.ts';
@@ -186,7 +186,7 @@ export class ParleyEngine implements Engine {
 
   async setColor(id: string, color: number): Promise<void> {
     const { cwd } = this.get(id).info;
-    if (!Number.isFinite(color) || color < 0 || color >= 1) throw new Error('That isn’t one of the colors.');
+    if (color !== BLACK && color !== WHITE && (!Number.isFinite(color) || color < 0 || color >= 1)) throw new Error('That isn’t one of the colors.');
     for (const { info } of this.threads.values()) if (info.cwd === cwd && info.color !== color) { info.color = color; this.changed(info); }
   }
 
