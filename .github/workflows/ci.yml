@@ -13,5 +13,8 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium
       - run: npm install --global @anthropic-ai/claude-code
+      # Not on the PATH, so the tests about Claude alone see only Claude.
+      - run: npm install --prefix "$RUNNER_TEMP/codex" @openai/codex@0.180.0
       - run: npm run check
       - run: npm test
+        env: { CODEX: "${{ runner.temp }}/codex/node_modules/.bin/codex" }

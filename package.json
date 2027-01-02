@@ -2,7 +2,7 @@
   "name": "parley",
   "productName": "Parley",
   "version": "0.1.0",
-  "description": "A Mac app for messaging Claude Code: chat, approve, review, preview.",
+  "description": "A Mac app for messaging Claude Code or ChatGPT: chat, approve, review, preview.",
   "license": "MIT",
   "author": "Ashton",
   "private": true,

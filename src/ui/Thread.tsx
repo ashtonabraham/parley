@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentItem, AskItem, Conversation, Item, PlanItem, QuestionItem, ToolItem, UserItem } from '../shared/types.ts';
-import { FOLDER } from '../shared/types.ts';
+import { FOLDER, makerOf, MAKERS } from '../shared/types.ts';
 import { Icon, stillness, threadTime, TRUST } from './bits.tsx';
 import { Bubble, growing, isShowing, nowShowing, Picture, pull, Reply, since } from './Bubble.tsx';
 import { Card } from './Card.tsx';
@@ -35,7 +35,7 @@ export function arrange(items: Item[], leaving = NOBODY): Block[] {
 }
 
 const NOUNS: Record<string, [string, string, string]> = {
-  Read: ['read', 'file', 'files'], Edit: ['edited', 'file', 'files'], MultiEdit: ['edited', 'file', 'files'], Write: ['wrote', 'file', 'files'],
+  Read: ['read', 'file', 'files'], Edit: ['edited', 'file', 'files'], MultiEdit: ['edited', 'file', 'files'], Changes: ['made', 'set of changes', 'sets of changes'], Write: ['wrote', 'file', 'files'],
   Bash: ['ran', 'command', 'commands'], Grep: ['ran', 'search', 'searches'], Glob: ['ran', 'search', 'searches'], WebSearch: ['ran', 'web search', 'web searches'], WebFetch: ['opened', 'page', 'pages'],
 };
 /** "Read 3 files, edited 1 file and ran 2 commands" */
@@ -54,7 +54,7 @@ export function summarise(tools: ToolItem[]): string {
   return text[0]!.toUpperCase() + text.slice(1);
 }
 
-const DOING: Record<string, string> = { Read: 'Reading', Wrote: 'Writing', Edited: 'Editing', 'Searched for': 'Searching for', Opened: 'Opening', 'Searched the web for': 'Searching the web for', 'Handed off': 'Handing off' };
+const DOING: Record<string, string> = { Read: 'Reading', Wrote: 'Writing', Edited: 'Editing', Deleted: 'Deleting', Moved: 'Moving', 'Changed files': 'Changing files', 'Ran a command': 'Run a command', 'Searched for': 'Searching for', Opened: 'Opening', 'Searched the web for': 'Searching the web for', 'Handed off': 'Handing off' };
 /** Say "Editing" until it is true that it was edited. */
 const labelOf = (t: ToolItem): string => (t.state === 'done' ? t.label : DOING[t.label] ?? t.label);
 
@@ -138,6 +138,7 @@ function Ask({ id, item, onGone }: { id: string; item: AskItem; onGone: (id: str
   return (
     <Card conversation={id} title={item.label} answered={item.state !== 'pending'} onGone={() => onGone(item.id)}>
       <h3>{item.label}</h3>
+      {item.why && <p className="ask-why">“{item.why}”</p>}
       {item.detail && <pre className="ask-detail">{item.detail}</pre>}
       {item.edit && <Edit item={item} />}
       <div className="actions">
@@ -205,7 +206,7 @@ function View({ id, item, tail, onGone }: { id: string; item: Exclude<Item, Tool
     case 'question': return <Questions id={id} item={item} />;
     case 'note': return (
       <p className={`note ${item.tone}`}>{item.text}
-        {item.action === 'sign-in' && <button type="button" className="btn" onClick={() => void runInTerminal(id, 'claude auth login')}>Sign in</button>}
+        {item.action === 'sign-in' && <button type="button" className="btn" onClick={() => void runInTerminal(id, MAKERS[item.maker ?? 'claude'].signIn)}>Sign in</button>}
       </p>
     );
   }
@@ -298,7 +299,7 @@ export function Thread({ conversation: c }: { conversation: Conversation }) {
           setBack(!pinned.current);
         }}>
         <div className="thread-inner">
-          {!items.length && <div className="hello"><h2>What should we build?</h2><p>Your messages go to Claude Code, working in <code>{c.cwd}</code>. Drop in files or paste a screenshot any time.</p></div>}
+          {!items.length && <div className="hello"><h2>What should we build?</h2><p>Your messages go to {MAKERS[makerOf(c.model)][makerOf(c.model) === 'claude' ? 'runs' : 'name']}, working in <code>{c.cwd}</code>. Drop in files or paste a screenshot any time.</p></div>}
           {[...blocks, ...(typing ? ['typing' as const] : [])].map((b, i) => {
             // Replies are told apart by their number, so that the dots and the words that take their place are one and the same bubble.
             if (b === 'typing') return <Reply key={`${c.id}-${replies}`} conversation={c.id} text="" tail />;

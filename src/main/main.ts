@@ -94,7 +94,7 @@ handle('engine', async (method: keyof Engine, args: unknown[]) => {
   return target[method]!(...args);
 });
 handle('pick-folder', async (purpose?: 'project' | 'add') => {
-  const words = purpose === 'add' ? { buttonLabel: 'Add', message: 'Choose a folder Claude can use in this conversation, along with the project' } : { buttonLabel: 'Open', message: 'Choose the project you want to work on' };
+  const words = purpose === 'add' ? { buttonLabel: 'Add', message: 'Choose a folder to use in this conversation, along with the project' } : { buttonLabel: 'Open', message: 'Choose the project you want to work on' };
   const res = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'], ...words });
   return res.filePaths[0] ?? null;
 });

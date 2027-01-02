@@ -48,11 +48,12 @@ const pythonPty: SpawnPty = ({ shell, cwd, env, cols, rows }) => {
   };
 };
 
-export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?: number; command?: string; pick?: (purpose?: 'project' | 'add') => string }) {
+export async function serve(opts: { dir: string; env?: NodeJS.ProcessEnv; port?: number; command?: string; codex?: string; pick?: (purpose?: 'project' | 'add') => string }) {
   const bin = path.join(opts.dir, 'trash');
   await mkdir(bin, { recursive: true });
-  const engine = new ParleyEngine({ dir: opts.dir, env: opts.env ?? process.env, command: opts.command, spawnPty: pythonPty, trash: (p) => rename(p, path.join(bin, `${Date.now()}-${path.basename(p)}`)) });
+  const engine = new ParleyEngine({ dir: opts.dir, env: opts.env ?? process.env, command: opts.command, codex: opts.codex, spawnPty: pythonPty, trash: (p) => rename(p, path.join(bin, `${Date.now()}-${path.basename(p)}`)) });
   await engine.load();
+  void engine.catchUp();
   const token = randomUUID();
 
   const shim = `

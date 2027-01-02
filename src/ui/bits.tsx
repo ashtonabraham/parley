@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
-import type { Effort, Trust } from '../shared/types.ts';
+import { createPortal, flushSync } from 'react-dom';
+import type { Effort, Maker, Trust } from '../shared/types.ts';
 import { globeColor, PARALLELS, SPIN } from './globe.ts';
 
 const PATHS = {
@@ -50,10 +50,18 @@ export const TRUST: Record<Trust, { name: string; about: string }> = {
   anything: { name: 'Allow everything', about: 'Runs any command and changes any file on this computer without asking. Mistakes can’t always be undone' },
 };
 
+/** ChatGPT works in a sandbox, so what it does without asking isn't quite the same. */
+const SANDBOXED: Partial<Record<Trust, string>> = {
+  ask: 'Looks at any file by itself. Checks with you before changing files or running a command that could',
+  edits: 'Changes files and runs commands in this project without asking. Checks before going outside it, or online',
+  plan: 'Looks at any file and plans. Can’t change anything',
+};
+export const trustAbout = (trust: Trust, maker: Maker): string => (maker === 'chatgpt' && SANDBOXED[trust]) || TRUST[trust].about;
+
 export const Badge = ({ trust }: { trust: Trust }) => <i className="badge"><Icon name={trust} size={12} /></i>;
 
 export const EFFORT: Record<Effort, { name: string; about: string }> = {
-  default: { name: 'Default', about: 'Lets Claude Code decide' },
+  default: { name: 'Default', about: 'The model’s usual amount' },
   low: { name: 'Low', about: 'Quickest. Good for small, clear changes' },
   medium: { name: 'Medium', about: 'Balanced' },
   high: { name: 'High', about: 'Thinks longer. Good for tricky bugs' },
@@ -61,7 +69,7 @@ export const EFFORT: Record<Effort, { name: string; about: string }> = {
   max: { name: 'Max', about: 'Slowest and most thorough. Uses the most of your limit' },
 };
 
-export interface MenuOption { value: string; label: string; about?: string; lead?: ReactNode; keys?: string; danger?: boolean }
+export interface MenuOption { value: string; label: string; about?: string; lead?: ReactNode; keys?: string; danger?: boolean; /** If there's more than one, you see one group at a time. */ group?: string }
 
 /**
  * A menu is quick to use while it's still growing, but then an item can move out from under the pointer
@@ -81,17 +89,21 @@ const keepPress = {
 
 export function Menu({ label, options, value, onPick, children, foot, className = '', align = 'start', up = false }: {
   label: string; options: MenuOption[]; value?: string; onPick: (value: string) => void; children: ReactNode;
-  /** Goes at the end, and stays in view when the rest scrolls. */
-  foot?: ReactNode; className?: string; align?: 'start' | 'end'; up?: boolean;
+  /** Goes at the end, and stays in view when the rest scrolls. It may depend on the group. */
+  foot?: ReactNode | ((group?: string) => ReactNode); className?: string; align?: 'start' | 'end'; up?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   /** Opened with the mouse, so nothing shows which item the arrow keys are on. The first press shows it, and the next ones move. */
   const quiet = useRef(false);
+  const groups = [...new Set(options.map((o) => o.group))];
+  const [looking, setLooking] = useState<string>();
+  const group = looking ?? options.find((o) => o.value === value)?.group ?? groups[0];
+  const below = typeof foot === 'function' ? foot(group) : foot;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) return setLooking(undefined);
     const items = () => [...root.current!.querySelectorAll<HTMLElement>('[role^=menuitem]')];
     (items().find((i) => i.getAttribute('aria-checked') === 'true') ?? items()[0])?.focus();
     quiet.current = !document.activeElement!.matches(':focus-visible');
@@ -105,9 +117,14 @@ export function Menu({ label, options, value, onPick, children, foot, className 
     const items = [...root.current!.querySelectorAll<HTMLElement>('[role^=menuitem]')];
     const at = items.indexOf(document.activeElement as HTMLElement);
     if (e.key === 'Escape') { setOpen(false); trigger.current?.focus(); }
+    else if (groups.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      quiet.current = false;
+      flushSync(() => setLooking(groups[(groups.indexOf(group) + (e.key === 'ArrowRight' ? 1 : groups.length - 1)) % groups.length]));
+      root.current!.querySelector<HTMLElement>('[role^=menuitem]')?.focus();
+    }
     else if (quiet.current && e.key.startsWith('Arrow')) quiet.current = false;
     else if (e.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
-    else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length]?.focus();
+    else if (e.key === 'ArrowUp') items.at(at > 0 ? at - 1 : -1)?.focus();
     else if (e.key === 'Tab') { setOpen(false); return; }
     else return;
     e.preventDefault();
@@ -119,7 +136,7 @@ export function Menu({ label, options, value, onPick, children, foot, className 
       <button type="button" ref={trigger} className={className} aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen(!open)}>{children}</button>
       {open && (
         <div className={`menu ${align} ${up ? 'up' : ''}`} role="menu" aria-label={label} {...keepPress}>
-          {options.map((o) => (
+          {options.filter((o) => o.group === group).map((o) => (
             <button key={o.value} type="button" role={value === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={value === undefined ? undefined : o.value === value}
               className={o.danger ? 'danger' : ''} onClick={() => { setOpen(false); onPick(o.value); }}>
               {o.lead}
@@ -128,7 +145,12 @@ export function Menu({ label, options, value, onPick, children, foot, className 
               {o.value === value && <Icon name="check" />}
             </button>
           ))}
-          {foot && <div className="foot">{foot}</div>}
+          {(below || groups.length > 1) && (
+            <div className="foot">
+              {below}
+              {groups.length > 1 && <div className="groups">{groups.map((g) => <button key={g} type="button" aria-pressed={g === group} onClick={() => setLooking(g)}>{g}</button>)}</div>}
+            </div>
+          )}
         </div>
       )}
     </div>

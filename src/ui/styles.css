@@ -278,6 +278,11 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .menu button.danger { color: var(--red); }
 .menu span:not(.menu-icon) { flex: 1; min-width: 0; display: grid; }
 .menu b { font-weight: 500; }
+.menu:has(.groups) { width: 330px; }
+.groups { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--well); }
+.menu .groups button { justify-content: center; padding: 5px 9px; font-weight: 500; color: var(--ink-2); }
+.menu .groups button[aria-pressed=true] { color: var(--ink); background: var(--float); box-shadow: 0 0 0 0.5px var(--line), 0 1px 2px rgb(0 0 0 / 0.12); }
+.switch + .groups { margin-top: 5px; }
 .menu small { font-size: 12px; line-height: 1.35; color: var(--ink-2); overflow-wrap: anywhere; }
 .menu kbd { font: inherit; font-size: 13px; padding-left: 14px; color: var(--ink-2); }
 .menu-icon { width: 26px; display: grid; place-items: center; color: var(--ink-2); }
@@ -378,6 +383,7 @@ button.step:hover, .work-head:hover { background: var(--hover); color: var(--ink
 .card[data-moving] > .inside { mask-composite: intersect; }
 .card:has(.actions, .option) { border-color: var(--tint); }
 .card h3, .card legend { font-size: 14.5px; font-weight: 600; margin-bottom: 8px; padding: 0; }
+.ask-why { margin: -2px 0 9px; color: var(--ink-2); overflow-wrap: anywhere; }
 .ask-detail { font: 12.5px/1.5 var(--mono); padding: 9px 11px; max-height: 200px; overflow: auto; background: var(--well); border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-diff { margin-top: 8px; max-height: 260px; border-radius: 9px; border: 0.5px solid var(--line); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

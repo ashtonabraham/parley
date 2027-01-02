@@ -22,13 +22,14 @@ export type AgentEvent =
   | { type: 'text'; key: string; text: string }
   | { type: 'tool'; id: string; tool: string; input: Record<string, unknown> }
   | { type: 'tool-result'; id: string; ok: boolean; output: string }
-  /** `insists` if it would ask whatever the mode: you have a rule to be asked, or it's too dangerous, like deleting your home folder. */
-  | { type: 'ask'; requestId: string; toolId: string; tool: string; input: Record<string, unknown>; suggestions?: unknown[]; insists: boolean }
+  /** `why` is its own reason for asking. `insists` if it would ask whatever the mode: you have a rule to be asked, or it's too dangerous, like deleting your home folder. */
+  | { type: 'ask'; requestId: string; toolId: string; tool: string; input: Record<string, unknown>; why?: string; suggestions?: unknown[]; insists: boolean }
   | { type: 'ask-cancelled'; requestId: string }
   /** `refused` if it was started to allow everything and your settings don't let it. */
   | { type: 'trust'; trust: Trust; refused?: boolean }
   | { type: 'hook' }
-  | { type: 'turn-end'; ok: boolean; durationMs: number; problem?: 'signed-out' | 'lost-session' | 'error'; message?: string }
+  /** `why` it stopped, if that wasn't simply your doing. */
+  | { type: 'turn-end'; ok: boolean; durationMs: number; problem?: 'signed-out' | 'lost-session' | 'error'; message?: string; why?: string }
   | { type: 'exit'; code: number | null; stderr: string };
 
 const MODES: Record<Trust, string> = { ask: 'default', edits: 'acceptEdits', plan: 'plan', anything: 'bypassPermissions' };
@@ -57,7 +58,25 @@ export interface AgentOptions {
 /* eslint-disable @typescript-eslint/no-explicit-any -- the wire format is untyped JSON; narrowed below */
 type Json = Record<string, any>;
 
-export class Agent {
+/** All that the engine needs of whoever is replying. */
+export interface Assistant {
+  readonly alive: boolean;
+  /** Once its process has ended. */
+  readonly gone: Promise<void>;
+  send(content: Json[]): void;
+  interrupt(): void;
+  /** False if it won't have it. */
+  setTrust(trust: Trust): Promise<boolean>;
+  setModel(model: string): void;
+  setEffort(effort: Effort): void;
+  setFolders(folders: string[]): void;
+  nameFor(summary: string): Promise<string | null>;
+  allow(requestId: string, input: Json, updatedPermissions?: unknown[]): void;
+  deny(requestId: string, message: string): void;
+  close(): void;
+}
+
+export class Agent implements Assistant {
   private child: ChildProcessWithoutNullStreams;
   private nextId = 0;
   private stderr = '';
@@ -77,7 +96,6 @@ export class Agent {
   /** The mode it was started with, until it has confirmed it or you've chosen another. */
   private starting: Trust | null;
   private left = (): void => {};
-  /** Once its process has ended. */
   readonly gone = new Promise<void>((done) => { this.left = done; });
   alive = true;
 
