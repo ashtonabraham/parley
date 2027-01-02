@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
-import type { Effort, Trust } from '../shared/types.ts';
-import { FAR, globeColor, NEAR } from './globe.ts';
+import { createPortal, flushSync } from 'react-dom';
+import type { Effort, Maker, Trust } from '../shared/types.ts';
+import { globeColor, PARALLELS, SPIN } from './globe.ts';
 
 const PATHS = {
   newProject: 'M9.4 6H8.6L6.9 4H3.7A1.7 1.7 0 0 0 2 5.7v9.1a1.7 1.7 0 0 0 1.7 1.7h11a1.7 1.7 0 0 0 1.7-1.7v-3M14.5 9.9a4.4 4.4 0 1 0 0-8.8 4.4 4.4 0 0 0 0 8.8ZM14.5 3.5v4M12.5 5.5h4',
@@ -50,10 +50,18 @@ export const TRUST: Record<Trust, { name: string; about: string }> = {
   anything: { name: 'Allow everything', about: 'Runs any command and changes any file on this computer without asking. Mistakes can’t always be undone' },
 };
 
+/** ChatGPT works in a sandbox, so what it does without asking isn't quite the same. */
+const SANDBOXED: Partial<Record<Trust, string>> = {
+  ask: 'Looks at any file by itself. Checks with you before changing files or running a command that could',
+  edits: 'Changes files and runs commands in this project without asking. Checks before going outside it, or online',
+  plan: 'Looks at any file and plans. Can’t change anything',
+};
+export const trustAbout = (trust: Trust, maker: Maker): string => (maker === 'chatgpt' && SANDBOXED[trust]) || TRUST[trust].about;
+
 export const Badge = ({ trust }: { trust: Trust }) => <i className="badge"><Icon name={trust} size={12} /></i>;
 
 export const EFFORT: Record<Effort, { name: string; about: string }> = {
-  default: { name: 'Default', about: 'Lets Claude Code decide' },
+  default: { name: 'Default', about: 'The model’s usual amount' },
   low: { name: 'Low', about: 'Quickest. Good for small, clear changes' },
   medium: { name: 'Medium', about: 'Balanced' },
   high: { name: 'High', about: 'Thinks longer. Good for tricky bugs' },
@@ -61,7 +69,7 @@ export const EFFORT: Record<Effort, { name: string; about: string }> = {
   max: { name: 'Max', about: 'Slowest and most thorough. Uses the most of your limit' },
 };
 
-export interface MenuOption { value: string; label: string; about?: string; lead?: ReactNode; keys?: string; danger?: boolean }
+export interface MenuOption { value: string; label: string; about?: string; lead?: ReactNode; keys?: string; danger?: boolean; /** If there's more than one, you see one group at a time. */ group?: string }
 
 /**
  * A menu is quick to use while it's still growing, but then an item can move out from under the pointer
@@ -81,17 +89,21 @@ const keepPress = {
 
 export function Menu({ label, options, value, onPick, children, foot, className = '', align = 'start', up = false }: {
   label: string; options: MenuOption[]; value?: string; onPick: (value: string) => void; children: ReactNode;
-  /** Goes at the end, and stays in view when the rest scrolls. */
-  foot?: ReactNode; className?: string; align?: 'start' | 'end'; up?: boolean;
+  /** Goes at the end, and stays in view when the rest scrolls. It may depend on the group. */
+  foot?: ReactNode | ((group?: string) => ReactNode); className?: string; align?: 'start' | 'end'; up?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   /** Opened with the mouse, so nothing shows which item the arrow keys are on. The first press shows it, and the next ones move. */
   const quiet = useRef(false);
+  const groups = [...new Set(options.map((o) => o.group))];
+  const [looking, setLooking] = useState<string>();
+  const group = looking ?? options.find((o) => o.value === value)?.group ?? groups[0];
+  const below = typeof foot === 'function' ? foot(group) : foot;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) return setLooking(undefined);
     const items = () => [...root.current!.querySelectorAll<HTMLElement>('[role^=menuitem]')];
     (items().find((i) => i.getAttribute('aria-checked') === 'true') ?? items()[0])?.focus();
     quiet.current = !document.activeElement!.matches(':focus-visible');
@@ -105,9 +117,14 @@ export function Menu({ label, options, value, onPick, children, foot, className 
     const items = [...root.current!.querySelectorAll<HTMLElement>('[role^=menuitem]')];
     const at = items.indexOf(document.activeElement as HTMLElement);
     if (e.key === 'Escape') { setOpen(false); trigger.current?.focus(); }
+    else if (groups.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      quiet.current = false;
+      flushSync(() => setLooking(groups[(groups.indexOf(group) + (e.key === 'ArrowRight' ? 1 : groups.length - 1)) % groups.length]));
+      root.current!.querySelector<HTMLElement>('[role^=menuitem]')?.focus();
+    }
     else if (quiet.current && e.key.startsWith('Arrow')) quiet.current = false;
     else if (e.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
-    else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length]?.focus();
+    else if (e.key === 'ArrowUp') items.at(at > 0 ? at - 1 : -1)?.focus();
     else if (e.key === 'Tab') { setOpen(false); return; }
     else return;
     e.preventDefault();
@@ -119,7 +136,7 @@ export function Menu({ label, options, value, onPick, children, foot, className 
       <button type="button" ref={trigger} className={className} aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen(!open)}>{children}</button>
       {open && (
         <div className={`menu ${align} ${up ? 'up' : ''}`} role="menu" aria-label={label} {...keepPress}>
-          {options.map((o) => (
+          {options.filter((o) => o.group === group).map((o) => (
             <button key={o.value} type="button" role={value === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={value === undefined ? undefined : o.value === value}
               className={o.danger ? 'danger' : ''} onClick={() => { setOpen(false); onPick(o.value); }}>
               {o.lead}
@@ -128,7 +145,12 @@ export function Menu({ label, options, value, onPick, children, foot, className 
               {o.value === value && <Icon name="check" />}
             </button>
           ))}
-          {foot && <div className="foot">{foot}</div>}
+          {(below || groups.length > 1) && (
+            <div className="foot">
+              {below}
+              {groups.length > 1 && <div className="groups">{groups.map((g) => <button key={g} type="button" aria-pressed={g === group} onClick={() => setLooking(g)}>{g}</button>)}</div>}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -216,25 +238,23 @@ export function Globe({ color, working, selected }: { color: number; working: bo
     if (old.current !== color && !selected && !stillness.matches) globe.current!.animate({ stroke: [globeColor(old.current)[shade], globeColor(color)[shade]] }, { duration: 260, easing: 'ease-out' });
     old.current = color;
   }, [color]);
-  const far = useRef<SVGPathElement>(null);
-  const near = useRef<SVGPathElement>(null);
+  const lines = useRef<SVGPathElement>(null);
   useEffect(() => {
     if (!working || stillness.matches) return;
-    const turns = ([[far, FAR], [near, NEAR]] as const).map(([path, { spin }]) => path.current!.animate(turning(spin), { duration: 1400, iterations: Infinity }));
+    const turn = lines.current!.animate(turning(SPIN), { duration: 1400, iterations: Infinity });
     // Finish the turn it's on, so it comes to rest instead of jumping back.
-    return () => { for (const t of turns) t.effect!.updateTiming({ iterations: Number(t.effect!.getComputedTiming().currentIteration) + 1 }); };
+    return () => turn.effect!.updateTiming({ iterations: Number(turn.effect!.getComputedTiming().currentIteration) + 1 });
   }, [working]);
   const was = useRef(selected);
   useEffect(() => {
     const chosen = selected && !was.current;
     was.current = selected;
-    if (!chosen || stillness.matches || near.current!.getAnimations().length) return; // One that's already turning carries on.
-    for (const [path, { spin }] of [[far, FAR], [near, NEAR]] as const) path.current!.animate(turning([...spin, ...spin.slice(1), ...spin.slice(1)]), { duration: 700, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' });
+    if (!chosen || stillness.matches || lines.current!.getAnimations().length) return; // One that's already turning carries on.
+    lines.current!.animate(turning([...SPIN, ...SPIN.slice(1), ...SPIN.slice(1)]), { duration: 700, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' });
   }, [selected]);
   return (
     <svg ref={globe} className={`globe ${working ? 'working' : ''}`} width={36} height={36} viewBox="0 0 40 40" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} aria-hidden="true">
-      <g className="far"><path d={FAR.parallels} /><path ref={far} d={FAR.spin[0]} /></g>
-      <path d={NEAR.parallels} /><path ref={near} d={NEAR.spin[0]} />
+      <path d={PARALLELS} /><path ref={lines} d={SPIN[0]} />
       <circle cx={20} cy={20} r={17.6} />
     </svg>
   );

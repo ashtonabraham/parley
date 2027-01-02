@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { projectName } from './bits.tsx';
 import { settle, slide } from './slide.ts';
-import type { Bridge, Changes, Conversation, Engine, Health, Item, ModelOption, SlashCommand, TerminalInfo, Upload } from '../shared/types.ts';
+import { makerOf, type Bridge, type Changes, type Conversation, type Engine, type Health, type Item, type ModelOption, type SlashCommand, type TerminalInfo, type Upload } from '../shared/types.ts';
 
 declare global { interface Window { parley: Bridge } }
 export const engine: Engine = window.parley.engine;
@@ -268,7 +268,7 @@ export function mull(id: string | null, sure = false): void {
   const c = state.conversations.find((x) => x.id === id), draft = id ? draftOf(state, id) : EMPTY, text = wording(draft);
   if (id && !text) tries.delete(id);
   // A command could do anything, and a message that stops at a comma isn't finished.
-  const fit = c && state.early && c.status === 'idle' && !never.has(c.cwd) && !draft.uploads.length && text.length > 1 && !/^\/|[,;:(–—-]$/.test(text);
+  const fit = c && state.early && makerOf(c.model) === 'claude' && c.status === 'idle' && !never.has(c.cwd) && !draft.uploads.length && text.length > 1 && !/^\/|[,;:(–—-]$/.test(text);
   const key = fit ? [id, c.trust, c.model, c.effort, text].join('\n') : '';
   if (key === early.key && !(key && sure && state.started !== id)) return;
   if (key !== early.key && early.key) { early.key = ''; void engine.thinkAhead(early.id, '').catch(() => {}); }

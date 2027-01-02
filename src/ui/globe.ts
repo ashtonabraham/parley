@@ -1,4 +1,4 @@
-// A wire globe, tipped towards you, drawn as paths in a 40 by 40 box.
+// A wire globe, tipped towards you, drawn as paths in a 40 by 40 box. Only the side you'd see: the far one only muddied it.
 import { BLACK, WHITE } from '../shared/types.ts';
 
 const RADIUS = 17.6;
@@ -14,26 +14,22 @@ function point(lat: number, lon: number): string {
 const line = (steps: number, at: (t: number) => string): string => `M${Array.from({ length: steps + 1 }, (_, i) => at(i / steps)).join('L')}`;
 const between = (a: number, b: number, t: number): number => a + (b - a) * t;
 
-/** The lines from pole to pole. Each passes out of sight at one latitude, so it has one near part and one far part. */
-function meridians(turn: number, near: boolean): string {
+/** The lines from pole to pole. Each comes into sight at one latitude, and is drawn from there to the top. */
+function meridians(turn: number): string {
   return Array.from({ length: 8 }, (_, i) => {
     const lon = (i + 0.5 + turn) * SPACING;
     const edge = Math.atan(-Math.cos(lon) / Math.tan(TILT));
-    return line(9, (t) => point(near ? between(edge, POLE, t) : between(-POLE, edge, t), lon));
+    return line(9, (t) => point(between(edge, POLE, t), lon));
   }).join('');
 }
-function parallels(near: boolean): string {
-  return [POLE / 2, 0, -POLE / 2].map((lat) => {
-    const edge = Math.acos(-Math.tan(lat) * Math.tan(TILT));
-    return line(24, (t) => point(lat, near ? between(-edge, edge, t) : between(edge, 2 * Math.PI - edge, t)));
-  }).join('');
-}
+/** The lines around it. */
+export const PARALLELS = [POLE / 2, 0, -POLE / 2].map((lat) => {
+  const edge = Math.acos(-Math.tan(lat) * Math.tan(TILT));
+  return line(24, (t) => point(lat, between(-edge, edge, t)));
+}).join('');
 
 /** Turning by one gap between lines ends on the same picture it began with, so this repeats without a seam. */
-const spin = (near: boolean): string[] => Array.from({ length: 13 }, (_, i) => meridians(i / 12, near));
-
-export const NEAR = { parallels: parallels(true), spin: spin(true) };
-export const FAR = { parallels: parallels(false), spin: spin(false) };
+export const SPIN = Array.from({ length: 13 }, (_, i) => meridians(i / 12));
 
 /** The ring of colors, for light and for dark. As bright as each can be while its thin lines still show up. */
 const RING = [

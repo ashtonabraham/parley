@@ -1,6 +1,6 @@
 # How Parley works
 
-Parley is an interface for Claude Code. It does not call a model itself: it runs the `claude` command on your computer and turns what it says into a conversation. That keeps your sign-in, settings, permissions and project instructions exactly as they are in the terminal.
+Parley is an interface for Claude Code and for Codex, which is how ChatGPT works on your computer. It does not call a model itself: it runs the `claude` or `codex` command and turns what it says into a conversation. That keeps your sign-in, settings, permissions and project instructions exactly as they are in the terminal.
 
 ```
  Interface (React)            src/ui        sandboxed, no Node access
@@ -8,7 +8,7 @@ Parley is an interface for Claude Code. It does not call a model itself: it runs
  Desktop shell (Electron)     src/main      windows, menus, notifications
         │
  Engine (plain Node)          src/core      knows nothing about Electron
-        ├── claude            one process per active conversation, JSON over stdio
+        ├── claude or codex   one process per active conversation, JSON over stdio
         ├── git               changes, discard, commit
         ├── pty               shells, as many per conversation as you open
         └── JSON files        conversations and threads
@@ -29,6 +29,15 @@ Details that shaped it:
 - **Quiet processes are closed** after 15 minutes and resumed by your next message, so twenty old conversations don't mean twenty processes.
 - **A process is started before it's needed.** With real settings and plugins, starting takes a quarter to half a second, which used to be part of the wait for a reply. Now it happens when you make a conversation, move the pointer to the message box or start typing. Nothing is sent to a model, so it uses none of your plan. Only one process you haven't used yet is kept at a time, looking at a conversation starts nothing, and if starting early fails it's quiet: sending tries again and says what's wrong.
 
+### Changing between Claude and ChatGPT
+
+A conversation's model says who replies: ChatGPT's models start with `chatgpt/`. Neither can read the other's sessions, so each keeps its own, and the thread in Parley is what they share.
+
+- **Nothing happens until you send.** Choosing another model only closes the process. The change is made when the new one has started on your message, so looking around in the menu costs nothing, and neither does finding out that you're signed out.
+- **It gets what it missed, in writing.** `recount` lists who said and did what, up to 60,000 letters, and that goes in front of your message. Parley remembers how much of the thread each has heard, so going back sends only what came after, and the earlier session carries on with all it knew.
+- **Parley says where it went.** A line in the thread tells you that the other company has that part now too. Nothing else crosses over: a conversation is only ever named by the one it's with.
+- **Not in the middle of a reply.** You'd have two of them working on the same files.
+
 ### Starting before you press Send
 
 This is off unless you turn it on, at the bottom of the Model menu. When you pause for about a second, or point at Send, Claude gets the message as it stands. If that's what you send, its reply is already on the way. If not, it's thrown away. `src/core/ahead.ts` runs one such guess at a time, with these rules:
@@ -40,6 +49,22 @@ This is off unless you turn it on, at the bottom of the Model menu. When you pau
 - **It stays out of the way of things a copy would lose**: a command running in the background, a permission given for this session, or an MCP tool that may have something open.
 - **Nothing is left behind.** Changing the message, mode, model or effort, going to another conversation, quitting, or two minutes passing stops the copy and deletes its transcript. The one exception is Parley itself being killed: that transcript stays until Claude Code clears its old sessions.
 - **It costs something.** A guess you don't use still counts toward your plan, so there are at most three for one message, plus one when you point at Send.
+
+## Talking to ChatGPT
+
+`codex app-server` also speaks JSON over stdio, in its own way. `src/core/codex.ts` is the only file that knows it. It has the same methods as `agent.ts` and says the same things in the same event types, with each step described as the tool of Claude Code's that does the same. So the engine, the cards and the thread hardly know which of the two is replying.
+
+ChatGPT's Mac app brings its own copy of Codex, and Parley looks there last, after your PATH. OpenAI [allows](https://learn.chatgpt.com/docs/app-server.md) local and open-source apps to use Codex's sign-in this way, but not commercial or hosted ones.
+
+Details that shaped it:
+
+- **The sandbox decides, not a description.** Codex runs commands in a sandbox that macOS enforces. In "Ask first" that's read-only and offline, so ChatGPT can look around without a question for every `cat`, and has to ask to run anything for real. Codex also says what it thinks a command does, and Parley ignores it: `find . -delete` is called a listing. The price is that ChatGPT can read any file on your computer without asking, which the menu says.
+- **You answer, not another model.** With some accounts Codex lets a model approve requests. Parley always asks for them to come to you.
+- **Less freedom stops the reply.** Given a stricter mode partway through, Codex answers that it's fine and carries on as before. So if the reply could still do what you've just ruled out, Parley stops it and says why. More freedom works at once, since Parley can say yes for you. Even then `.git`, `.codex`, `.agents` and links that lead out of the project are still asked about.
+- **Stop means stop.** Codex ends the reply but leaves its command running. Parley closes the process as well, which ends both, and your next message resumes the conversation.
+- **Your settings stay yours.** Starting a conversation with a wide sandbox marks the project as trusted in your Codex settings, without a word. So every conversation starts read-only, and the sandbox comes with each message instead.
+- **A no has no room for a reason.** Codex takes only yes or no, so what you'd rather have is sent along as a message, just before the no.
+- **Commands are shown whole.** They arrive wrapped in a call to your shell. Parley takes that off only if every quote is accounted for, and shows the lot if not. A command that runs in another folder says which.
 
 ## Decisions
 
@@ -55,7 +80,7 @@ This is off unless you turn it on, at the bottom of the Model menu. When you pau
 
 **The color theme is one variable.** Everything colored uses `--accent`, and nothing else changes it, so your color means the same thing everywhere. Each theme is dark enough for white text, apart from White, which brings dark text with it in `--on`. Black and White are also the color of the page in one of the two modes. There they fill things in with a thin edge, and lines and words on the page use a gray, `--tint`.
 
-**A conversation's globe is worked out, not drawn.** `globe.ts` places its lines on a tilted sphere and hands the browser one gap's worth of turning, which it repeats. Its color belongs to the project, so conversations about the same code look alike. It's saved with each conversation, and a new project gets one from `unusedColor`, which looks at every color in use, so no two projects match, and a new one looks nothing like the latest few. You can choose another from the menu of any conversation there, which changes them all. Black and white are only ever your choice. Where their thin lines would vanish into the page, they're drawn in gray. The filter above the list uses the same colors. It's only there with more than one project, and it isn't remembered, so nothing is ever missing when you open the app. With Reduce Motion on, the globe stays still and only the flash remains, slowed down.
+**A conversation's globe is worked out, not drawn.** `globe.ts` places the lines of its near side on a tilted sphere and hands the browser one gap's worth of turning, which it repeats. Its color belongs to the project, so conversations about the same code look alike. It's saved with each conversation, and a new project gets one from `unusedColor`, which looks at every color in use, so no two projects match, and a new one looks nothing like the latest few. You can choose another from the menu of any conversation there, which changes them all. Black and white are only ever your choice. Where their thin lines would vanish into the page, they're drawn in gray. The filter above the list uses the same colors. It's only there with more than one project, and it isn't remembered, so nothing is ever missing when you open the app. With Reduce Motion on, the globe stays still and only the flash remains, slowed down.
 
 **The dots grow into the reply.** The dots and the reply that follows are the same element: replies are keyed by their number in the conversation, so the next one takes over the dots' bubble. In `Bubble.tsx` the words are laid out at their full size straight away, and the bubble catches up on a spring that keeps its speed as more words come. A new bubble starts as a circle and grows the same way; a picture is uncovered instead, since resizing it would squash it. The dots wait a moment before showing after a reply, since Claude Code is still "working" briefly after its last words.
 
@@ -106,7 +131,7 @@ The agent's output is untrusted: it can repeat text from any file or web page it
 `npm test` runs four layers:
 
 1. **Units**: diff parsing, line splitting, storage, wording, and Git against real temporary repositories.
-2. **Engine**: drives the *real* Claude Code CLI. Only the model is fake: `test/support/mock-anthropic.mjs` is a small local server with scripted replies, used with a throwaway home folder and a made-up key. If a Claude Code update changes the protocol, these tests fail.
+2. **Engine**: drives the *real* Claude Code and the *real* Codex. Only the models are fake: `test/support/mock-anthropic.mjs` and `mock-openai.mjs` are small local servers with scripted replies, used with a throwaway home folder and a made-up key. If an update to either changes the protocol, these tests fail. Codex is found on the PATH or in ChatGPT's app, or wherever `CODEX` says.
 3. **Interface**: a real browser clicks through approving, reviewing, committing, the terminal, the preview and the rest, on top of the same real CLI.
 
 4. **App**: the real Electron app, for what a browser can't show: the native terminal, screenshots of the preview, and replacing an older copy that's still running.

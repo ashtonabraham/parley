@@ -43,7 +43,7 @@ function Install() {
   return (
     <div className="welcome">
       <h1>Parley needs Claude Code</h1>
-      <p>Parley is a window onto Claude Code, which does the actual work on your computer. Paste this into Terminal to install it, then reopen Parley.</p>
+      <p>Parley is a window onto Claude Code, which does the actual work on your computer. Paste this into Terminal to install it, then reopen Parley. It also works with ChatGPT, if you have its Mac app or the codex command.</p>
       <div className="install"><code>{line}</code><button type="button" className="btn" onClick={() => void navigator.clipboard.writeText(line).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy'}</button></div>
       <button type="button" className="link" onClick={() => void shell.openExternal('https://code.claude.com/docs')}>Other ways to install</button>
     </div>
@@ -57,6 +57,7 @@ export function App() {
   const conversation = useStore((s) => s.conversations.find((c) => c.id === s.selected));
   const panels = useStore(panelsOf);
   const sidebar = useStore((s) => s.sidebar);
+  const who = [health?.claude && 'Claude', health?.chatgpt && 'ChatGPT'].filter(Boolean).join(' or ');
   const leaving = useStore((s) => s.leaving);
   const changes = useStore((s) => (s.selected ? s.changes[s.selected] : undefined));
   const server = useStore((s) => (s.selected ? s.servers[s.selected] : undefined));
@@ -114,11 +115,12 @@ export function App() {
           )}
         </header>
         {conversation ? <><Thread conversation={conversation} /><Composer conversation={conversation} /></>
-          : health && !health.claude ? <Install />
+          : !health ? null
+          : !health.claude && !health.chatgpt ? <Install />
           : (
             <div className="welcome">
-              <h1>Message Claude Code like you’d message a friend</h1>
-              <p>Pick a project folder to start. Claude reads the code, makes changes and runs things there, and checks with you along the way.</p>
+              <h1>Message {who === 'Claude' ? 'Claude Code' : who} like you’d message a friend</h1>
+              <p>Pick a project folder to start. {who === 'Claude or ChatGPT' ? 'It' : who} reads the code, makes changes and runs things there, and checks with you along the way.</p>
               <NewButton className="btn primary large" label="Choose a folder">Choose a folder</NewButton>
               <p className="aside">Or drop a folder anywhere in this window.</p>
             </div>

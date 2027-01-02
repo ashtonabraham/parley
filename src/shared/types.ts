@@ -7,7 +7,17 @@ export const BLACK = -1, WHITE = -2;
 /** How much the agent may do without asking. */
 export type Trust = 'ask' | 'edits' | 'plan' | 'anything';
 
-/** How hard the model thinks. 'default' leaves it to Claude Code. */
+/** Whose model replies. Each works through its own command, with your own sign-in there, and keeps its own memory of a conversation. */
+export type Maker = 'claude' | 'chatgpt';
+export const MAKERS: Record<Maker, { name: string; company: string; runs: string; signIn: string }> = {
+  claude: { name: 'Claude', company: 'Anthropic', runs: 'Claude Code', signIn: 'claude auth login' },
+  chatgpt: { name: 'ChatGPT', company: 'OpenAI', runs: 'Codex', signIn: 'codex login' },
+};
+/** What the names of ChatGPT's models start with in Parley. */
+export const CHATGPT = 'chatgpt/';
+export const makerOf = (model: string): Maker => (model.startsWith(CHATGPT) ? 'chatgpt' : 'claude');
+
+/** How hard the model thinks. 'default' leaves it to Claude Code, or to the model. */
 export type Effort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export type Status = 'idle' | 'working' | 'needs-you';
@@ -23,8 +33,12 @@ export interface Conversation {
   trust: Trust;
   model: string;
   effort: Effort;
-  /** Claude Code's own session id, used to resume after a restart. */
+  /** The session id Claude Code or Codex gave it, used to resume after a restart. */
   sessionId?: string;
+  /** Whose session that is, if it isn't Claude's. */
+  maker?: Maker;
+  /** Sessions with the other makers, and how much of the thread each has heard, for when you go back. */
+  memories?: Partial<Record<Maker, { session: string; copied?: boolean; heard: number }>>;
   /** That session is a copy Parley made by starting before you pressed Send. Once another has replaced it, it can go. */
   copied?: boolean;
   createdAt: number;
@@ -79,14 +93,16 @@ export interface AskItem {
   detail: string;
   /** Before/after text for edits, so you can judge the change in place. */
   edit?: { before: string; after: string };
-  /** Label for the "always" button, when Claude Code offers one. */
+  /** Its own words on why it's asking. */
+  why?: string;
+  /** Label for the "always" button, when there is one. */
   always?: string;
   state: AskState;
 }
 export interface PlanItem { kind: 'plan'; id: string; at: number; plan: string; state: AskState }
 export interface Question { question: string; header: string; multiSelect: boolean; options: { label: string; description?: string }[] }
 export interface QuestionItem { kind: 'question'; id: string; at: number; questions: Question[]; answers?: Record<string, string>; trust?: Trust; state: AskState }
-export interface NoteItem { kind: 'note'; id: string; at: number; text: string; tone: 'quiet' | 'problem'; action?: 'sign-in' }
+export interface NoteItem { kind: 'note'; id: string; at: number; text: string; tone: 'quiet' | 'problem'; action?: 'sign-in'; maker?: Maker }
 
 export type Item = UserItem | AgentItem | ToolItem | AskItem | PlanItem | QuestionItem | NoteItem;
 
@@ -144,7 +160,7 @@ export interface TerminalInfo { id: string; name: string }
  */
 export interface TermHistory { text: string; end: number }
 
-export interface Health { claude: { path: string; version: string } | null; platform: string }
+export interface Health { claude: { path: string; version: string } | null; chatgpt: { path: string; version: string } | null; platform: string }
 
 // ── Interface → engine ───────────────────────────────────────────────────────
 

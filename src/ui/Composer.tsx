@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { FOLDER, type Conversation, type Effort, type Trust } from '../shared/types.ts';
+import { CHATGPT, FOLDER, makerOf, MAKERS, type Conversation, type Effort, type SlashCommand, type Trust } from '../shared/types.ts';
 import { Arm, Robot } from './Antics.tsx';
-import { Badge, EFFORT, Icon, Menu, projectName, Switch, TRUST, type MenuOption } from './bits.tsx';
+import { Badge, EFFORT, Icon, Menu, projectName, Switch, TRUST, trustAbout, type MenuOption } from './bits.tsx';
 import { toUpload } from './files.ts';
 import { handOver, MicIcon } from './MicIcon.tsx';
 import { attempt, draftOf, editDraft, engine, expectMessage, getState, mull, sendDraft, setEarly, shell, useStore } from './store.ts';
@@ -20,6 +20,8 @@ export function tokenAt(text: string, caret: number): { kind: '/' | '@'; query: 
   return at ? { kind: '@', query: at[1]!, from: caret - at[1]!.length - 1 } : null;
 }
 
+const NO_COMMANDS: SlashCommand[] = [];
+
 export async function attach(id: string, files: Iterable<File>): Promise<void> {
   const uploads = (await Promise.all([...files].map((f) => attempt(toUpload(f))))).filter((u) => u !== undefined);
   editDraft(id, { uploads: [...draftOf(getState(), id).uploads, ...uploads] });
@@ -28,7 +30,8 @@ export async function attach(id: string, files: Iterable<File>): Promise<void> {
 export function Composer({ conversation: c }: { conversation: Conversation }) {
   const draft = useStore((s) => draftOf(s, c.id));
   const models = useStore((s) => s.models);
-  const commands = useStore((s) => s.commands);
+  const maker = makerOf(c.model);
+  const commands = useStore((s) => (maker === 'claude' ? s.commands : NO_COMMANDS)); // They're Claude Code's.
   const tracked = useStore((s) => s.changes[c.id]?.repo);
   const early = useStore((s) => s.early);
   const started = useStore((s) => s.started === c.id);
@@ -134,9 +137,10 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
     if (id === shown.current) requestAnimationFrame(() => input.current?.focus());
   };
 
-  const modelName = c.model === 'default' ? 'Default model' : models.find((m) => m.value === c.model)?.name ?? c.model;
+  const modelName = c.model === 'default' ? 'Default model' : models.find((m) => m.value === c.model)?.name ?? c.model.replace(CHATGPT, '');
 
   const efforts = models.find((m) => m.value === c.model)?.efforts ?? [];
+  const mixed = models.some((m) => makerOf(m.value) !== makerOf(models[0]!.value));
 
   return (
     <div className="composer" onPointerEnter={() => expectMessage(c.id)}>
@@ -161,7 +165,7 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
         <Menu label="Add files and more" className="round" up options={extras} onPick={(v) => extras.find((o) => o.value === v)!.pick()}><Icon name="plus" size={18} /></Menu>
         <input ref={picker} type="file" multiple hidden onChange={(e) => { void attach(c.id, [...(e.currentTarget.files ?? [])]); e.currentTarget.value = ''; }} />
         <div className="field" data-voice={talking?.id === c.id || undefined}>
-          <textarea id="composer" ref={input} rows={1} value={draft.text} placeholder="Message Claude" aria-label="Message" aria-controls={hints.length ? 'hints' : undefined} aria-activedescendant={hints.length ? `hint-${at}` : undefined}
+          <textarea id="composer" ref={input} rows={1} value={draft.text} placeholder={`Message ${MAKERS[maker].name}`} aria-label="Message" aria-controls={hints.length ? 'hints' : undefined} aria-activedescendant={hints.length ? `hint-${at}` : undefined}
             onChange={(e) => { setCaret(e.currentTarget.selectionStart); editDraft(c.id, { text: e.currentTarget.value }); expectMessage(c.id); }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)} onKeyDown={onKeyDown} onBlur={() => setHints([])}
             onPaste={(e) => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); void attach(c.id, files); } }} />
@@ -173,8 +177,8 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
         </div>
       </div>
       <div className="composer-foot">
-        <Menu label="How much Claude can do without asking" className="chip" up value={c.trust} onPick={(v) => void attempt(engine.setTrust(c.id, v as Trust))}
-          options={(Object.keys(TRUST) as Trust[]).map((t) => ({ value: t, label: TRUST[t].name, about: TRUST[t].about, lead: <Badge trust={t} /> }))}>
+        <Menu label={`How much ${MAKERS[maker].name} can do without asking`} className="chip" up value={c.trust} onPick={(v) => void attempt(engine.setTrust(c.id, v as Trust))}
+          options={(Object.keys(TRUST) as Trust[]).map((t) => ({ value: t, label: TRUST[t].name, about: trustAbout(t, maker), lead: <Badge trust={t} /> }))}>
           <TrustIcon key={c.id} trust={c.trust} />{TRUST[c.trust].name}<Icon name="down" size={12} />
         </Menu>
         <span className="gap" />
@@ -185,8 +189,8 @@ export function Composer({ conversation: c }: { conversation: Conversation }) {
           </Menu>
         )}
         {models.length > 0 && (
-          <Menu label="Model" className="chip" up align="end" value={c.model} onPick={(v) => void attempt(engine.setModel(c.id, v))} options={models.map((m) => ({ value: m.value, label: m.name, about: m.description }))}
-            foot={<Switch label="Start before you send" about="When you pause, Claude starts on your message, so its reply comes sooner. It only reads files until you press Send. Wrong guesses use some of your plan." on={early} onTurn={setEarly} />}>
+          <Menu label="Model" className="chip" up align="end" value={c.model} onPick={(v) => void attempt(engine.setModel(c.id, v))} options={models.map((m) => ({ value: m.value, label: m.name, about: m.description, group: mixed ? MAKERS[makerOf(m.value)].name : undefined }))}
+            foot={(group) => (!mixed || group === MAKERS.claude.name) && models.some((m) => makerOf(m.value) === 'claude') && <Switch label="Start before you send" about="When you pause, Claude starts on your message, so its reply comes sooner. It only reads files until you press Send. Wrong guesses use some of your plan." on={early} onTurn={setEarly} />}>
             <Robot />{modelName}<Icon name="down" size={12} />
           </Menu>
         )}

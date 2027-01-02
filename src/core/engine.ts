@@ -4,14 +4,15 @@ import { readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {
-  AgentItem, AskItem, Attachment, Changes, Conversation, Decision, EarlyStart, Effort, Engine, EngineEvent, Health, Item,
+  AgentItem, AskItem, Attachment, Changes, Conversation, Decision, EarlyStart, Effort, Engine, EngineEvent, Health, Item, Maker,
   ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TerminalInfo, TermHistory, ToolItem, Trust, Upload,
 } from '../shared/types.ts';
-import { BLACK, FOLDER, WHITE } from '../shared/types.ts';
-import { Agent, type AgentEvent, type AgentOptions } from './agent.ts';
+import { BLACK, FOLDER, makerOf, MAKERS, WHITE } from '../shared/types.ts';
+import { Agent, type AgentEvent, type AgentOptions, type Assistant } from './agent.ts';
 import { Ahead } from './ahead.ts';
+import { Codex } from './codex.ts';
 import { unusedColor } from './colors.ts';
-import { describeAlways, describeEdit, describeTool, digest, shortName, titleFrom } from './describe.ts';
+import { describeAlways, describeEdit, describeTool, digest, recount, shortName, titleFrom } from './describe.ts';
 import * as git from './git.ts';
 import { findCommand, versionOf } from './locate.ts';
 import { replace } from './sessions.ts';
@@ -26,7 +27,7 @@ const IDLE_MS = 15 * 60 * 1000;
 const REFUSED = 'Your Claude Code settings don’t let it run without asking, so it still checks with you.';
 /** What Claude has started on is thrown away if you haven't sent it by now. The files it read may have changed. */
 const AHEAD_MS = 2 * 60 * 1000;
-const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'Task', 'Agent']);
+const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Changes', 'Bash', 'Task', 'Agent']);
 
 /** Conversations drift, so they are named again after this many of your messages. */
 const RENAME_AT = [1, 3, 8, 20, 50];
@@ -38,13 +39,15 @@ interface PendingAsk { requestId: string; input: Record<string, unknown>; sugges
 interface Thread {
   info: Conversation;
   items: Item[] | null; // null until first opened
-  agent?: Agent;
+  agent?: Assistant;
   idle?: NodeJS.Timeout;
   asks: Map<string, PendingAsk>;
   /** Streaming bubbles by the agent's block key. */
   live: Map<string, AgentItem>;
   /** The last message sent, kept so it can be retried if resuming fails. */
   lastSent?: Record<string, unknown>[];
+  /** How much there was in the thread before that message. */
+  before?: number;
   /** A message is on its way, though nothing shows it yet. */
   sending?: boolean;
   /** Its process has something a copy wouldn't: a command still running, a permission for this session, or an extra tool with something open. */
@@ -60,7 +63,9 @@ export interface EngineOptions {
   env: NodeJS.ProcessEnv;
   spawnPty: SpawnPty;
   trash: (path: string) => Promise<void>;
+  /** Use these rather than look for `claude` and `codex`. */
   command?: string;
+  codex?: string;
 }
 
 export class ParleyEngine implements Engine {
@@ -121,12 +126,17 @@ export class ParleyEngine implements Engine {
 
   // ── Reading ────────────────────────────────────────────────────────────────
 
-  private async command(): Promise<string | null> {
-    return this.opts.command ?? findCommand('claude', this.opts.env.PATH ?? '');
+  private async command(maker: Maker = 'claude'): Promise<string | null> {
+    const given = maker === 'claude' ? this.opts.command : this.opts.codex;
+    return given ?? findCommand(maker === 'claude' ? 'claude' : 'codex', this.opts.env.PATH ?? '');
   }
   async health(): Promise<Health> {
-    const cmd = await this.command();
-    return { claude: cmd ? { path: cmd, version: await versionOf(cmd, this.opts.env) } : null, platform: process.platform };
+    const find = async (maker: Maker) => {
+      const cmd = await this.command(maker);
+      return cmd ? { path: cmd, version: await versionOf(cmd, this.opts.env) } : null;
+    };
+    const [claude, chatgpt] = await Promise.all([find('claude'), find('chatgpt')]);
+    return { claude, chatgpt, platform: process.platform };
   }
   async list(): Promise<Conversation[]> { return [...this.threads.values()].map((t) => t.info); }
   async agentInfo() { return this.info; }
@@ -152,9 +162,10 @@ export class ParleyEngine implements Engine {
   async create(cwd: string): Promise<Conversation> {
     const full = path.resolve(cwd);
     if (!(await stat(full).catch(() => null))?.isDirectory()) throw new Error('Choose a folder that exists.');
+    const model = (await this.command()) ? 'default' : this.modelsOf('chatgpt')[0]?.value ?? 'default';
     const now = Date.now();
     const info: Conversation = {
-      id: randomUUID(), title: UNNAMED, titled: false, cwd: full, trust: 'ask', model: 'default', effort: 'default',
+      id: randomUUID(), title: UNNAMED, titled: false, cwd: full, trust: 'ask', model, effort: 'default',
       createdAt: now, updatedAt: now, preview: '', unread: false, status: 'idle', color: this.colorFor(full),
     };
     const t: Thread = { info, items: [], asks: new Map(), live: new Map() };
@@ -211,8 +222,8 @@ export class ParleyEngine implements Engine {
     this.store.saveItems(t.info.id, () => items);
     this.emit({ type: 'item', conversationId: t.info.id, item: { ...item } });
   }
-  private note(t: Thread, text: string, tone: NoteItem['tone'] = 'quiet', action?: NoteItem['action']): void {
-    this.put(t, { kind: 'note', id: randomUUID(), at: Date.now(), text, tone, action });
+  private note(t: Thread, text: string, tone: NoteItem['tone'] = 'quiet'): void {
+    this.put(t, { kind: 'note', id: randomUUID(), at: Date.now(), text, tone });
   }
   private setStatus(t: Thread, status: Status): void {
     if (t.info.status === status) return;
@@ -223,7 +234,7 @@ export class ParleyEngine implements Engine {
   // ── Talking ────────────────────────────────────────────────────────────────
 
   /**
-   * Start Claude Code while you're still typing. With your plugins and settings that can take half a second, which
+   * Start Claude Code or Codex while you're still typing. With your plugins and settings that can take half a second, which
    * you'd otherwise spend waiting for the reply. Nothing is sent, so it costs nothing, and if it doesn't work out
    * then it's quiet: sending tries again, and says what's wrong.
    */
@@ -250,6 +261,7 @@ export class ParleyEngine implements Engine {
     if (message && this.ahead?.t === t && this.ahead.it.text === message) return 'started';
     const turn = ++this.turn;
     void this.dropAhead();
+    if (makerOf(t.info.model) !== 'claude' || (t.info.maker ?? 'claude') !== 'claude') return 'no'; // Only Claude can, and only if it has heard everything.
     if (!message || t.info.status !== 'idle' || (t.tied && t.agent?.alive)) return 'no';
     const command = await this.command();
     const missing = !(await stat(t.info.cwd).catch(() => null));
@@ -279,7 +291,7 @@ export class ParleyEngine implements Engine {
   }
 
   /** What Claude has started on becomes the conversation, in place of the one it was copied from. */
-  private adopt(t: Thread, it: Ahead): Agent {
+  private adopt(t: Thread, it: Ahead): Assistant {
     this.endAhead();
     const { agent: was, info } = t;
     const old = info.copied ? info.sessionId : undefined; // The one you started with stays. Any copy in between has nothing the next one hasn't.
@@ -334,6 +346,7 @@ export class ParleyEngine implements Engine {
     // A reply sent while something is waiting on you answers it: no, do this instead.
     for (const ask of [...t.asks.values()]) this.settleAsk(t, ask, { type: 'deny', reason: 'See my next message.' });
 
+    t.before = t.items!.length;
     this.put(t, { kind: 'user', id: randomUUID(), at: Date.now(), text: text.trim(), attachments, trust: t.info.trust });
     t.info.preview = text.trim().slice(0, 160) || attachments[0]?.name || '';
     t.info.updatedAt = Date.now();
@@ -343,14 +356,45 @@ export class ParleyEngine implements Engine {
     const agent = early ? this.adopt(t, early) : await this.agentFor(t);
     if (!agent) return;
     this.setStatus(t, 'working');
-    if (early) early.take((e) => { if (t.agent === agent) this.onAgent(t, agent, e); }); else agent.send(content);
+    if (early) early.take((e) => { if (t.agent === agent) this.onAgent(t, agent, e); }); else agent.send([...this.missed(t), ...content]);
     if (t.info.title === UNNAMED && t.info.status !== 'idle') void this.name(t); // A first name straight away; the reply improves it.
+  }
+
+  // ── Changing makers ────────────────────────────────────────────────────────
+
+  /** The session this conversation has with the maker of its model, if they've talked before. */
+  private sessionOf({ info }: Thread): string | undefined {
+    const maker = makerOf(info.model);
+    return maker === (info.maker ?? 'claude') ? info.sessionId : info.memories?.[maker]?.session;
+  }
+
+  /** What was said to another maker's model that this one hasn't heard, to go along with your message. */
+  private missed(t: Thread): Record<string, unknown>[] {
+    const { info } = t, maker = makerOf(info.model), from = info.maker ?? 'claude';
+    if (maker === from) return [];
+    const text = recount(t.items!.slice(info.memories?.[maker]?.heard ?? 0, t.before), from);
+    return text ? [{ type: 'text', text }] : [];
+  }
+
+  /**
+   * Another maker's model has your message. Until now nothing had changed, so choosing one and then going back
+   * costs nothing. The session with the one before is kept for if you return.
+   */
+  private takeOver(t: Thread): void {
+    const { info } = t, maker = makerOf(info.model), from = info.maker ?? 'claude';
+    if (maker === from) return;
+    const told = this.missed(t).length > 0, { name, company } = MAKERS[maker];
+    const others = { ...info.memories };
+    delete others[maker];
+    if (info.sessionId) others[from] = { session: info.sessionId, copied: info.copied, heard: t.before ?? t.items!.length };
+    Object.assign(info, { maker, memories: others, sessionId: undefined, copied: undefined });
+    if (told) this.note(t, `${name} takes over from here. It was given a written copy of what it missed, so ${company} has that now too.`);
   }
 
   // ── Naming ─────────────────────────────────────────────────────────────────
 
   /** Name a conversation after what it's about. Never touches a name you chose. */
-  private async name(t: Thread, by: Agent | undefined = t.agent): Promise<void> {
+  private async name(t: Thread, by: Assistant | undefined = t.agent): Promise<void> {
     const items = await this.itemsOf(t);
     const sent = items.filter((i) => i.kind === 'user').length;
     const answered = items.some((i) => i.kind === 'agent');
@@ -378,13 +422,28 @@ export class ParleyEngine implements Engine {
    * and learn which models and commands are on offer so the menus are never empty.
    */
   async catchUp(): Promise<void> {
-    const older = [...this.threads.values()].filter((t) => !t.info.titled && t.info.namedAt === undefined && t.info.preview).slice(-30);
-    const command = older.length || !this.info.models.length ? await this.command() : null;
+    await Promise.all([this.catchUpClaude(), this.catchUpChatGPT()]);
+  }
+  /** Ask Codex for its models the first time it's here, and forget them once it's gone. Conversations with it are named as you go on with them. */
+  private async catchUpChatGPT(): Promise<void> {
+    const command = await this.command('chatgpt'), known = this.modelsOf('chatgpt').length > 0;
+    if (!command && known) this.learn('chatgpt', { type: 'ready', commands: [], models: [] });
+    if (!command || known || this.closed) return;
+    await new Promise<void>((done) => {
+      const helper = new Codex({ command, cwd: this.opts.dir, env: this.opts.env, trust: 'plan', model: '', effort: 'default' }, (e) => {
+        if (e.type === 'ready') { this.learn('chatgpt', e); helper.close(); }
+        if (e.type === 'ready' || e.type === 'exit') done();
+      });
+    });
+  }
+  private async catchUpClaude(): Promise<void> {
+    const older = [...this.threads.values()].filter((t) => !t.info.titled && t.info.namedAt === undefined && t.info.preview && makerOf(t.info.model) === 'claude').slice(-30);
+    const command = older.length || !this.modelsOf('claude').length ? await this.command() : null;
     if (!command) return;
     let known = (): void => {};
     const ready = new Promise<void>((done) => { known = done; });
     const helper = new Agent({ command, cwd: this.opts.dir, env: this.opts.env, trust: 'plan', model: 'default', effort: 'default' }, (e) => {
-      if (e.type === 'ready') this.learn(e);
+      if (e.type === 'ready') this.learn('claude', e);
       if (e.type === 'ready' || e.type === 'exit') known();
     });
     await ready;
@@ -392,24 +451,26 @@ export class ParleyEngine implements Engine {
     helper.close();
   }
 
-  private async agentFor(t: Thread, quiet = false): Promise<Agent | null> {
+  private async agentFor(t: Thread, quiet = false): Promise<Assistant | null> {
     clearTimeout(t.idle);
     if (t.agent?.alive) return t.agent;
-    const command = await this.command();
+    const maker = makerOf(t.info.model);
+    const command = await this.command(maker);
     const missing = !(await stat(t.info.cwd).catch(() => null));
     if (this.closed || !this.threads.has(t.info.id)) return null; // Parley was quit or the conversation deleted while we were checking.
+    if (makerOf(t.info.model) !== maker) return this.agentFor(t, quiet); // You've chosen another's since.
     if (quiet && (!command || missing)) return null;
-    if (!command) { this.note(t, 'Claude Code isn’t installed on this computer, so there’s nobody to reply. Install it, then send your message again.', 'problem'); return null; }
+    if (!command) { this.note(t, `${maker === 'claude' ? 'Claude Code isn’t installed on this computer, so there’s nobody to reply. Install it' : 'ChatGPT needs its Mac app or the codex command, and neither is on this computer. Install one'}, then send your message again.`, 'problem'); return null; }
     if (missing) { this.note(t, `The folder ${t.info.cwd} has moved or been deleted.`, 'problem'); return null; }
     if (t.agent?.alive) return t.agent; // Started while we were checking.
-    const agent: Agent = new Agent(this.optionsFor(t, command), (e) => { if (t.agent === agent) this.onAgent(t, agent, e); });
+    const agent: Assistant = new (maker === 'claude' ? Agent : Codex)(this.optionsFor(t, command), (e) => { if (t.agent === agent) this.onAgent(t, agent, e); });
     t.agent = agent;
     t.tied = false;
     return agent;
   }
 
   private optionsFor(t: Thread, command: string): AgentOptions {
-    const { cwd, trust, model, effort, sessionId: resume } = t.info;
+    const { cwd, trust, model, effort } = t.info, resume = this.sessionOf(t);
     const folders = (t.info.folders ?? []).filter((f) => existsSync(f)); // You may have moved one since.
     return { command, cwd, env: this.opts.env, trust, model, effort, resume, readableDirs: [this.store.attachments, ...folders] };
   }
@@ -452,10 +513,11 @@ export class ParleyEngine implements Engine {
     for (const ask of [...t.asks.values()]) if (ask.item.kind === 'ask' && !ask.insists) this.settleAsk(t, ask, { type: 'allow' });
   }
   async setModel(id: string, model: string): Promise<void> {
-    const t = this.get(id);
+    const t = this.get(id), was = MAKERS[makerOf(t.info.model)], now = MAKERS[makerOf(model)];
+    if (was !== now && (t.info.status !== 'idle' || t.sending)) throw new Error(`Let ${was.name} finish, or stop it, before you switch to ${now.name}.`);
     t.info.model = model;
     void this.dropAhead(t);
-    t.agent?.setModel(model);
+    if (was !== now) this.retire(t); else t.agent?.setModel(model);
     // Not every model has every level.
     const offered = this.info.models.find((m) => m.value === model)?.efforts;
     if (offered && t.info.effort !== 'default' && !offered.includes(t.info.effort)) await this.setEffort(id, 'default');
@@ -496,18 +558,21 @@ export class ParleyEngine implements Engine {
 
   // ── Listening ──────────────────────────────────────────────────────────────
 
-  private learn(e: Extract<AgentEvent, { type: 'ready' }>): void {
-    this.info = { commands: e.commands, models: e.models };
+  private modelsOf(maker: Maker): ModelOption[] { return this.info.models.filter((m) => makerOf(m.value) === maker); }
+  private learn(maker: Maker, e: Extract<AgentEvent, { type: 'ready' }>): void {
+    const models = (Object.keys(MAKERS) as Maker[]).flatMap((m) => (m === maker ? e.models : this.modelsOf(m)));
+    this.info = { commands: maker === 'claude' ? e.commands : this.info.commands, models }; // Codex has no slash commands for Parley.
     this.store.saveAgentInfo(this.info);
     this.emit({ type: 'agent-info', ...this.info });
   }
 
-  private onAgent(t: Thread, agent: Agent, e: AgentEvent): void {
+  private onAgent(t: Thread, agent: Assistant, e: AgentEvent): void {
     switch (e.type) {
       case 'ready':
-        this.learn(e);
+        this.learn(makerOf(t.info.model), e);
         break;
       case 'session':
+        this.takeOver(t);
         if (t.info.sessionId !== e.sessionId) { t.info.sessionId = e.sessionId; t.info.copied = e.sessionId === t.took?.session || undefined; this.changed(t.info); }
         break;
       case 'turn-start':
@@ -567,7 +632,8 @@ export class ParleyEngine implements Engine {
         t.agent = undefined;
         if (t.info.status !== 'idle') {
           this.wrapUp(t);
-          this.note(t, e.stderr ? `Claude Code stopped unexpectedly: ${e.stderr.split('\n').at(-1)}` : 'Claude Code stopped unexpectedly. Send a message to pick up where you left off.', 'problem');
+          const { runs } = MAKERS[makerOf(t.info.model)];
+          this.note(t, e.stderr ? `${runs} stopped unexpectedly: ${e.stderr.split('\n').at(-1)}` : `${runs} stopped unexpectedly. Send a message to pick up where you left off.`, 'problem');
           this.finishTurn(t);
         }
         break;
@@ -592,7 +658,7 @@ export class ParleyEngine implements Engine {
     const item: AskLike =
       e.tool === 'AskUserQuestion' ? { ...common, kind: 'question', questions: (e.input.questions ?? []) as QuestionItem['questions'] }
       : e.tool === 'ExitPlanMode' ? { ...common, kind: 'plan', plan: String(e.input.plan ?? '') }
-      : { ...common, kind: 'ask', tool: e.tool, ...describeTool(e.tool, e.input, t.info.cwd, true), edit: describeEdit(e.tool, e.input), always: describeAlways(e.suggestions) };
+      : { ...common, kind: 'ask', tool: e.tool, ...describeTool(e.tool, e.input, t.info.cwd, true), edit: describeEdit(e.tool, e.input), why: e.why, always: describeAlways(e.suggestions) };
     t.asks.set(item.id, { requestId: e.requestId, input: e.input, suggestions: e.suggestions, insists: e.insists, item });
     this.put(t, item);
     t.info.unread = true;
@@ -601,23 +667,24 @@ export class ParleyEngine implements Engine {
     this.changed(t.info);
   }
 
-  private onTurnEnd(t: Thread, agent: Agent, e: Extract<AgentEvent, { type: 'turn-end' }>): void {
+  private onTurnEnd(t: Thread, agent: Assistant, e: Extract<AgentEvent, { type: 'turn-end' }>): void {
     // It was started early and failed before you'd asked it anything. That's for sending to find out, and to say.
     if (t.info.status === 'idle') { this.retire(t); return; }
+    const maker = makerOf(t.info.model), { name, runs } = MAKERS[maker];
     if (e.problem === 'lost-session' && t.lastSent) {
-      // Claude Code clears old sessions. Start fresh and resend rather than fail.
-      t.info.sessionId = undefined;
+      // Old sessions are cleared. Start fresh and resend rather than fail.
+      if (maker === (t.info.maker ?? 'claude')) t.info.sessionId = undefined; else delete t.info.memories?.[maker];
       t.agent = undefined;
       agent.close();
-      this.note(t, 'Claude Code no longer has this conversation’s history, so it’s starting fresh from here.');
+      this.note(t, `${runs} no longer has this conversation’s history, so it’s starting fresh from here.`);
       const content = t.lastSent;
-      void this.agentFor(t).then((fresh) => fresh?.send(content));
+      void this.agentFor(t).then((fresh) => fresh?.send([...this.missed(t), ...content]));
       return;
     }
     this.wrapUp(t);
-    if (e.problem === 'signed-out') this.note(t, 'Claude Code isn’t signed in. Sign in from the terminal, then send your message again.', 'problem', 'sign-in');
-    else if (e.problem === 'error') this.note(t, e.message || 'Something went wrong in Claude Code.', 'problem');
-    else if (!e.ok) this.note(t, 'Stopped');
+    if (e.problem === 'signed-out') this.put(t, { kind: 'note', id: randomUUID(), at: Date.now(), text: `${maker === 'claude' ? runs : name} isn’t signed in. Sign in from the terminal, then send your message again.`, tone: 'problem', action: 'sign-in', maker });
+    else if (e.problem === 'error') this.note(t, e.message || `Something went wrong in ${runs}.`, 'problem');
+    else if (!e.ok) this.note(t, e.why ?? 'Stopped');
     else if (e.durationMs >= 1000) this.note(t, `Finished in ${duration(e.durationMs)}${t.took ? ', having started before you pressed Send' : ''}`);
     if (e.ok) void t.took?.tidy().catch(() => {}); // Claude Code clears its old sessions in the end anyway.
     t.took = undefined;

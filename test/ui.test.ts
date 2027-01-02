@@ -1154,7 +1154,7 @@ test('the colored box glides to the conversation you choose, quicker the further
       const [moving] = row.querySelector('.highlight')!.getAnimations();
       const spins = [...document.querySelectorAll('.globe path')].flatMap((e) => e.getAnimations().map((a) => ({ a, mine: row.contains(e), once: a.effect!.getTiming().iterations === 1 })));
       for (const { a } of spins) a.finish();
-      const spun = spins.length === 2 && spins.every((s) => s.mine && s.once);
+      const spun = spins.length === 1 && spins.every((s) => s.mine && s.once);
       if (!moving) return { from: 0, time: 0, spun, still: !spins.length };
       const { transform } = (moving.effect as KeyframeEffect).getKeyframes()[0]!;
       const time = Number(moving.effect!.getTiming().duration);

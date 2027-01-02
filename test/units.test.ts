@@ -5,16 +5,17 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { readLines } from '../src/core/agent.ts';
+import { editFor, unwrap } from '../src/core/codex.ts';
 import { unusedColor } from '../src/core/colors.ts';
 import { BLACK, WHITE } from '../src/shared/types.ts';
-import { describeAlways, describeTool, shortName, shortPath, titleFrom } from '../src/core/describe.ts';
+import { describeAlways, describeEdit, describeTool, recount, shortName, shortPath, titleFrom } from '../src/core/describe.ts';
 import { Store } from '../src/core/store.ts';
 import { findServer, findShells, Terminals, type SpawnPty } from '../src/core/terminal.ts';
-import type { Conversation, EngineEvent } from '../src/shared/types.ts';
+import type { Conversation, EngineEvent, Item } from '../src/shared/types.ts';
 import { allowMicrophone } from '../src/main/microphone.ts';
 import { Speech, spoken } from '../src/main/speech.ts';
 import { heardAnything, pieces, RATE } from '../src/shared/sound.ts';
-import { FAR, globeColor, NEAR } from '../src/ui/globe.ts';
+import { globeColor, SPIN } from '../src/ui/globe.ts';
 import { weave } from '../src/ui/voice.ts';
 import { tempDir } from './support/claude-env.ts';
 
@@ -98,6 +99,39 @@ test('your own shell is offered first, and nothing twice', () => {
   assert.ok(!findShells(path.join(dir, 'gone')).includes(path.join(dir, 'gone')));
 });
 
+test('a command is shown as it was written, and never as less than it is', () => {
+  // Quoted the way Codex does it.
+  for (const [sent, shown] of [
+    [`/bin/zsh -lc 'npm test'`, 'npm test'], ['/bin/zsh -lc tree', 'tree'], [`/bin/bash -lc "sed -n '1,20p' a.txt"`, `sed -n '1,20p' a.txt`],
+    [`/bin/zsh -lc 'node -e "console.log(1+1)"'`, 'node -e "console.log(1+1)"'], [`/bin/zsh -lc "echo \\$HOME 'x' \\\\n"`, `echo $HOME 'x' \\n`],
+    [`/bin/zsh -lc 'echo "a"'"'"'b'`, `echo "a"'b`], [`/bin/zsh -lc 'one\ntwo'`, 'one\ntwo'],
+  ] as const) assert.equal(unwrap(sent), shown);
+  for (const odd of [`/bin/zsh -lc 'ls' ; rm -rf x`, `/bin/zsh -lc 'ls' extra`, `/bin/zsh -lc 'ls`, 'npm test', `/bin/zsh -c`, `/bin/zsh -lc ''`, '/bin/zsh -lc $(rm x)']) assert.equal(unwrap(odd), odd);
+});
+
+test('Codex’s edits are shown like any other, and a list of several leaves none out', () => {
+  const update = (path: string, diff: string, move_path: string | null = null) => ({ path, kind: { type: 'update', move_path }, diff });
+  const shown = (...changes: object[]) => { const { tool, input } = editFor(changes); return { ...describeTool(tool, input, '/w', true), edit: describeEdit(tool, input) }; };
+  assert.deepEqual(shown(update('/w/a.ts', '@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n@@ -9 +9 @@ function x() {\n---x\n+++y\n')), { label: 'Make this edit?', detail: 'a.ts', edit: { before: 'two\n…\n--x', after: 'TWO\n…\n++y' } });
+  assert.deepEqual(shown({ path: '/w/n.ts', kind: { type: 'add' }, diff: 'new\n' }), { label: 'Write this file?', detail: 'n.ts', edit: { before: '', after: 'new\n' } });
+  assert.deepEqual(shown({ path: '/w/old.ts', kind: { type: 'delete' }, diff: 'gone\n' }), { label: 'Delete this file?', detail: 'old.ts', edit: { before: 'gone\n', after: '' } });
+  assert.deepEqual(shown(update('/w/a.ts', '', '/etc/b.ts')), { label: 'Move this file?', detail: 'a.ts → /etc/b.ts', edit: { before: '', after: '' } });
+  const several = shown(update('/w/a.ts', '@@ -1 +1 @@\n-1\n+2\n'), { path: '/etc/n.ts', kind: { type: 'add' }, diff: 'new\n' }, { path: '/w/old.ts', kind: { type: 'delete' }, diff: 'gone\n' });
+  assert.deepEqual(several, { label: 'Make these 3 changes?', detail: 'Edit a.ts\nWrite /etc/n.ts\nDelete old.ts', edit: { before: 'a.ts:\n1\n\nold.ts:\ngone\n', after: 'a.ts:\n2\n\nn.ts:\nnew\n' } });
+});
+
+test('what’s passed on to another company’s model says who did what, and keeps the end if it’s too long', () => {
+  const at = 1, user = (text: string): Item => ({ kind: 'user', id: text, at, text, attachments: [], trust: 'ask' }), agent = (text: string): Item => ({ kind: 'agent', id: text, at, text });
+  const step = (state: 'done' | 'failed' | 'stopped'): Item => ({ kind: 'tool', id: state, at, tool: 'Bash', label: 'Ran a command', detail: 'npm test', state, output: 'a long story' });
+  const told = recount([user('fix it'), step('done'), step('failed'), step('stopped'), agent('Fixed.'), { kind: 'note', id: 'n', at, text: 'Finished in 2 seconds', tone: 'quiet' }], 'claude');
+  assert.match(told, /another assistant, Claude,[\s\S]*User: fix it\n\n\(Assistant: Ran a command npm test\)\n\n\(.*, which failed\)\n\n\(.*, which didn’t happen\)\n\nAssistant: Fixed\.\n<\/conversation_so_far>/);
+  assert.doesNotMatch(told, /Finished in|a long story|left out/);
+  assert.equal(recount([{ kind: 'note', id: 'n', at, text: 'x', tone: 'quiet' }], 'claude'), '');
+  const long = recount([user('the start'), ...Array.from({ length: 50 }, (_, i) => agent(`${i} ${'x'.repeat(2000)}`)), user('the end')], 'chatgpt');
+  assert.ok(long.length < 62_000 && /beginning is left out/.test(long) && /the end/.test(long) && !/the start/.test(long));
+  assert.ok(recount([agent(`${'x'.repeat(90_000)} the end`)], 'claude').includes('xx the end'));
+});
+
 test('describes tools in plain words', () => {
   assert.deepEqual(describeTool('Edit', { file_path: '/w/src/a.ts' }, '/w'), { label: 'Edited', detail: 'src/a.ts' });
   assert.equal(describeTool('mcp__github__create_issue', {}, '/w').label, 'Used create issue (github)');
@@ -152,13 +186,11 @@ test('a new project never gets a color that is in use, nor one close to the last
 });
 
 test('a globe turns without a seam', () => {
-  for (const { spin } of [NEAR, FAR]) {
-    const lines = (d: string) => d.split('M').filter(Boolean).sort();
-    assert.deepEqual(lines(spin.at(-1)!), lines(spin[0]!));
-    assert.notDeepEqual(lines(spin[6]!), lines(spin[0]!));
-    // The browser can only blend one shape into the next if they have the same points.
-    assert.equal(new Set(spin.map((d) => d.replace(/[\d.]+/g, ''))).size, 1);
-  }
+  const lines = (d: string) => d.split('M').filter(Boolean).sort();
+  assert.deepEqual(lines(SPIN.at(-1)!), lines(SPIN[0]!));
+  assert.notDeepEqual(lines(SPIN[6]!), lines(SPIN[0]!));
+  // The browser can only blend one shape into the next if they have the same points.
+  assert.equal(new Set(SPIN.map((d) => d.replace(/[\d.]+/g, ''))).size, 1);
 });
 
 /** Sound for some seconds: a voice comes and goes several times a second, and a fan doesn't. */
