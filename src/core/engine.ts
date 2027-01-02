@@ -7,7 +7,7 @@ import type {
   AgentItem, AskItem, Attachment, Changes, Conversation, Decision, EarlyStart, Effort, Engine, EngineEvent, Health, Item,
   ModelOption, NoteItem, PlanItem, QuestionItem, SlashCommand, Status, TerminalInfo, TermHistory, ToolItem, Trust, Upload,
 } from '../shared/types.ts';
-import { FOLDER } from '../shared/types.ts';
+import { BLACK, FOLDER, WHITE } from '../shared/types.ts';
 import { Agent, type AgentEvent, type AgentOptions } from './agent.ts';
 import { Ahead } from './ahead.ts';
 import { unusedColor } from './colors.ts';
@@ -23,6 +23,7 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_OUTPUT = 12_000;
 /** A quiet agent process is closed after this long; the next message resumes it. */
 const IDLE_MS = 15 * 60 * 1000;
+const REFUSED = 'Your Claude Code settings don’t let it run without asking, so it still checks with you.';
 /** What Claude has started on is thrown away if you haven't sent it by now. The files it read may have changed. */
 const AHEAD_MS = 2 * 60 * 1000;
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'Task', 'Agent']);
@@ -32,7 +33,7 @@ const RENAME_AT = [1, 3, 8, 20, 50];
 const UNNAMED = 'New conversation';
 
 type AskLike = AskItem | PlanItem | QuestionItem;
-interface PendingAsk { requestId: string; input: Record<string, unknown>; suggestions?: unknown[]; item: AskLike }
+interface PendingAsk { requestId: string; input: Record<string, unknown>; suggestions?: unknown[]; insists: boolean; item: AskLike }
 
 interface Thread {
   info: Conversation;
@@ -48,6 +49,8 @@ interface Thread {
   sending?: boolean;
   /** Its process has something a copy wouldn't: a command still running, a permission for this session, or an extra tool with something open. */
   tied?: boolean;
+  /** Counts the times you've chosen a mode, since an answer about one can come after you've chosen the next. */
+  chosen?: number;
   /** Its process came from an early start, and what to clear away once the reply is in. */
   took?: { session: string; tidy: () => Promise<void> };
 }
@@ -183,7 +186,7 @@ export class ParleyEngine implements Engine {
 
   async setColor(id: string, color: number): Promise<void> {
     const { cwd } = this.get(id).info;
-    if (!Number.isFinite(color) || color < 0 || color >= 1) throw new Error('That isn’t one of the colors.');
+    if (color !== BLACK && color !== WHITE && (!Number.isFinite(color) || color < 0 || color >= 1)) throw new Error('That isn’t one of the colors.');
     for (const { info } of this.threads.values()) if (info.cwd === cwd && info.color !== color) { info.color = color; this.changed(info); }
   }
 
@@ -433,10 +436,20 @@ export class ParleyEngine implements Engine {
 
   async setTrust(id: string, trust: Trust): Promise<void> {
     const t = this.get(id);
-    t.info.trust = trust;
+    const { agent, info } = t, was = info.trust, nth = t.chosen = (t.chosen ?? 0) + 1;
+    info.trust = trust;
     void this.dropAhead(t);
-    t.agent?.setTrust(trust);
-    this.changed(t.info);
+    const set = agent?.setTrust(trust);
+    this.changed(info);
+    if (trust !== 'anything' || !set) return;
+    const agreed = await set;
+    if (t.agent !== agent || !agent?.alive || nth !== t.chosen) return; // It has stopped, or you've chosen another since.
+    if (!agreed) {
+      if (info.trust === 'anything') { info.trust = was === 'anything' ? 'ask' : was; this.changed(info); }
+      throw new Error(REFUSED);
+    }
+    // What it was already asking goes ahead too. Questions and plans are still yours, and so is anything it would ask about in any mode.
+    for (const ask of [...t.asks.values()]) if (ask.item.kind === 'ask' && !ask.insists) this.settleAsk(t, ask, { type: 'allow' });
   }
   async setModel(id: string, model: string): Promise<void> {
     const t = this.get(id);
@@ -547,6 +560,7 @@ export class ParleyEngine implements Engine {
         break;
       case 'trust':
         if (t.info.trust !== e.trust) { t.info.trust = e.trust; this.changed(t.info); }
+        if (e.refused) this.note(t, REFUSED);
         break;
       case 'turn-end': this.onTurnEnd(t, agent, e); break;
       case 'exit':
@@ -579,7 +593,7 @@ export class ParleyEngine implements Engine {
       e.tool === 'AskUserQuestion' ? { ...common, kind: 'question', questions: (e.input.questions ?? []) as QuestionItem['questions'] }
       : e.tool === 'ExitPlanMode' ? { ...common, kind: 'plan', plan: String(e.input.plan ?? '') }
       : { ...common, kind: 'ask', tool: e.tool, ...describeTool(e.tool, e.input, t.info.cwd, true), edit: describeEdit(e.tool, e.input), always: describeAlways(e.suggestions) };
-    t.asks.set(item.id, { requestId: e.requestId, input: e.input, suggestions: e.suggestions, item });
+    t.asks.set(item.id, { requestId: e.requestId, input: e.input, suggestions: e.suggestions, insists: e.insists, item });
     this.put(t, item);
     t.info.unread = true;
     t.info.updatedAt = Date.now();

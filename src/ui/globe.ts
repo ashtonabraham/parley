@@ -1,4 +1,6 @@
 // A wire globe, tipped towards you, drawn as paths in a 40 by 40 box.
+import { BLACK, WHITE } from '../shared/types.ts';
+
 const RADIUS = 17.6;
 const TILT = Math.PI / 8;
 const SPACING = Math.PI / 4;
@@ -39,8 +41,14 @@ const RING = [
   ['#00a8e8', '#2ec4ff'], ['#1766ff', '#4a8cff'], ['#5b3df5', '#8168ff'], ['#9b30ff', '#b561ff'], ['#e01fd5', '#ff5cf0'], ['#ff1f7d', '#ff4592'],
 ] as const;
 /** The main colors, by name, to choose from. */
-export const COLORS = ['Red', 'Orange', 'Yellow', 'Lime', 'Green', 'Teal', 'Sky blue', 'Blue', 'Indigo', 'Purple', 'Magenta', 'Pink'].map((name, i) => ({ name, place: i / RING.length }));
+export const COLORS = [
+  ...['Red', 'Orange', 'Yellow', 'Lime', 'Green', 'Teal', 'Sky blue', 'Blue', 'Indigo', 'Purple', 'Magenta', 'Pink'].map((name, i) => ({ name, place: i / RING.length })),
+  { name: 'Black', place: BLACK }, { name: 'White', place: WHITE },
+];
 export function globeColor(place: number): { light: string; dark: string } {
+  // Thin black lines can't be seen on a dark page, nor white ones on a light page, so there they're gray.
+  if (place === BLACK) return { light: '#1d1d1f', dark: '#7f7f88' };
+  if (place === WHITE) return { light: '#a2a2ac', dark: '#ffffff' };
   const at = place * RING.length;
   const [a, b] = [RING[Math.floor(at) % RING.length]!, RING[(Math.floor(at) + 1) % RING.length]!];
   const mix = (i: 0 | 1): string => (at % 1 ? `color-mix(in oklch, ${a[i]}, ${b[i]} ${((at % 1) * 100).toFixed(2)}%)` : a[i]);

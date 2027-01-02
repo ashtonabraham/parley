@@ -1,8 +1,11 @@
 // The contract between the engine (src/core) and the interface (src/ui).
 // Everything here must survive structured cloning and JSON.
 
-/** How much the agent may do without asking. Drives the color of your bubbles. */
-export type Trust = 'ask' | 'edits' | 'plan';
+/** Project colors that aren't on the ring. You can choose them, but a new project never gets one by itself. */
+export const BLACK = -1, WHITE = -2;
+
+/** How much the agent may do without asking. */
+export type Trust = 'ask' | 'edits' | 'plan' | 'anything';
 
 /** How hard the model thinks. 'default' leaves it to Claude Code. */
 export type Effort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -29,7 +32,7 @@ export interface Conversation {
   preview: string;
   unread: boolean;
   status: Status;
-  /** Its globe's place on the ring of colors, from 0 to 1. The same for every conversation in a project. */
+  /** Its globe's place on the ring of colors, from 0 to 1, or `BLACK` or `WHITE`. The same for every conversation in a project. */
   color: number;
   /** Folders you added. The agent may use them just as it does the project. */
   folders?: string[];

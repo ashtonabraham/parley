@@ -10,7 +10,7 @@ A Mac app for working with Claude Code the way you'd message a person. You ask, 
 
 - **Talk.** Each conversation belongs to a project folder. Replies stream in as bubbles, and the reading, editing and running in between folds into one line you can open.
 - **Decide.** Edits and commands arrive as a card with the actual diff or command. Allow it, always allow it, or say no and what you'd rather have.
-- **See how much freedom you gave.** A pencil on a conversation's globe means Claude can edit freely, a checklist means it can only plan, and no badge means it asks first. Point at one of your messages to see which it was sent under.
+- **See how much freedom you gave.** A pencil on a conversation's globe means Claude can edit freely, a checklist means it can only plan, a lightning bolt means you've allowed everything, and no badge means it asks first. Point at one of your messages to see which it was sent under.
 - **Review.** Read every change since your last commit, comment on a line to send it back, and tick files off. If a file changes after you ticked it, the tick comes off. Only reviewed files can be committed.
 - **Add what it needs.** The plus button beside the message box adds files, photos or a whole folder, and lists your project's files and slash commands. Claude can use a folder you add the way it uses the project, under the same rules, for the rest of that conversation.
 - **Say it instead.** Click the microphone in the message box (⌘D), talk, and press return. What you said appears where the cursor was, ready to change or send. Your voice is turned into text on your Mac and never leaves it. The first time, your Mac asks whether Parley may use the microphone, and Parley downloads its speech model (252 MB). For Macs with Apple silicon.
@@ -19,7 +19,7 @@ A Mac app for working with Claude Code the way you'd message a person. You ask, 
 - **Find it again.** Conversations are named after what they're about, and the name keeps up as the work moves on. Double-click a name to choose your own, or right-click for more.
 - **Just the chat.** The arrow at the bottom of the sidebar (⌘B) hides it. The same arrow, in the bottom left corner, brings it back.
 - **One color per project.** Conversations about the same project share a globe color, and the menu above the list shows just one project. Right-click a conversation to choose its project's color.
-- **Your colors.** Parley matches your Mac until you click the sun or moon at the bottom of the sidebar. The dot beside it changes the color theme.
+- **Your colors.** Parley matches your Mac until you click the sun or moon at the bottom of the sidebar. The dot beside it changes the color theme, black and white included.
 - **Run and look.** Each conversation remembers which panels you had open, and has its own terminals, as many as you need, in zsh or bash, with two on show at once if you like. When a dev server starts, there or in Claude's hands, it opens in the preview, and one button attaches a screenshot to your next message.
 
 ![Commenting on a line of a change](docs/review.png)

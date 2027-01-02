@@ -294,7 +294,7 @@ test('how much Claude can do shows as a badge, leaves your colors alone, and cha
   const [row, bubble, none] = await colors();
   assert.equal(none, null, 'Ask first has no badge');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  for (const name of ['Edit freely', 'Plan only']) {
+  for (const name of ['Edit freely', 'Plan only', 'Allow everything']) {
     assert.deepEqual(await pick(name), ['transform'], `${name} pops up`);
     assert.equal(await page.locator('.row.selected').getByRole('img').count(), 1);
     assert.deepEqual((await colors()).slice(0, 2), [row, bubble]);
@@ -753,14 +753,30 @@ test('a color theme changes the app, stays readable, and is remembered', { skip 
     await page.getByRole('button', { name: 'Color theme' }).click();
     await page.getByRole('menuitemradio', { name }).click();
   };
-  const seen = new Set<string>();
-  for (const name of ['Purple', 'Pink', 'Orange', 'Green', 'Teal', 'Graphite', 'Blue']) {
+  const contrast = (a: string, b: string) => { const [x, y] = [luminance(a), luminance(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  /** A color from the theme, as the page works it out. */
+  const named = (name: string) => page.evaluate((name) => { const e = document.body.appendChild(document.createElement('i')); e.style.color = `var(${name})`; const { color } = getComputedStyle(e); e.remove(); return color; }, name);
+  const seen = { dark: new Set<string>(), light: new Set<string>() };
+  for (const name of ['Purple', 'Pink', 'Orange', 'Green', 'Teal', 'Graphite', 'Black', 'White', 'Blue']) {
     await pick(name);
-    const row = await color('.row.selected .highlight');
-    seen.add(row);
-    assert.ok(1.05 / (luminance(row) + 0.05) >= 4.5, `White text is hard to read on ${name}`);
+    for (const colorScheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme });
+      const text = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).color);
+      const [row, words, sheet, edge] = [await color('.row.selected .highlight'), await named('--on'), await named('--page'), await named('--edge')];
+      seen[colorScheme].add(row);
+      assert.deepEqual([await color('.mine .bubble'), await text('.mine .bubble'), await text('.row.selected b')], [row, words, words]);
+      assert.ok(contrast(row, words) >= 4.5, `Words are hard to read on ${name} in ${colorScheme}`);
+      if (name !== 'Black' && name !== 'White') continue;
+      assert.ok(contrast(await named('--tint'), sheet) >= 4.5, `Lines are hard to see with ${name} in ${colorScheme}`);
+      assert.equal(edge !== 'rgba(0, 0, 0, 0)', contrast(row, sheet) < 1.5, `${name} has an edge only where it would disappear, in ${colorScheme}`);
+    }
   }
-  assert.equal(seen.size, 7);
+  assert.deepEqual([seen.dark.size, seen.light.size], [9, 9]);
+  // Each color in the menu looks the same whichever is chosen.
+  const swatches = async () => { await page.getByRole('button', { name: 'Color theme' }).click(); const all = await page.locator('.menu .swatch').evaluateAll((all) => all.map((e) => { const { backgroundColor, boxShadow } = getComputedStyle(e); return backgroundColor + boxShadow; })); await page.keyboard.press('Escape'); return all; };
+  const usual = await swatches();
+  await pick('White');
+  assert.deepEqual(await swatches(), usual);
   await pick('Pink');
   await page.reload();
   assert.equal(await color('.sidebar-foot .swatch'), 'rgb(194, 37, 107)');
@@ -1032,7 +1048,7 @@ test('choosing what Claude may do turns one icon into the other, and the effort 
   const button = page.getByRole('button', { name: 'How much Claude can do without asking' });
   const was = await button.innerText();
   const icons: { from: string; halfway: string; to: string; turns: number }[] = [];
-  for (const name of ['Edit freely', 'Plan only', 'Ask first', was]) {
+  for (const name of ['Edit freely', 'Plan only', 'Allow everything', 'Ask first', was]) {
     if (await button.innerText() === name) continue;
     await button.click();
     icons.push(await page.getByRole('menuitemradio', { name }).evaluate(async (item, name) => {
@@ -1406,10 +1422,10 @@ test('a project gets the color you choose, from the menu of any conversation in 
   const before = await colors();
   await page.locator('.row', { hasText: 'deal-sniper' }).last().click({ button: 'right' });
   const choices = page.getByRole('group', { name: 'Color for deal-sniper' }).getByRole('menuitemradio');
-  assert.equal(await choices.count(), 12);
+  assert.equal(await choices.count(), 14);
   assert.equal(await page.getByRole('menuitemradio', { name: 'used by recipe-box' }).count(), 1);
   // It stays open, so you can try a few.
-  for (const [name, color] of [['Pink', '#ff1f7d'], ['Teal', '#00afa0']] as const) {
+  for (const [name, color] of [['Black', '#1d1d1f'], ['White', '#a2a2ac'], ['Teal', '#00afa0']] as const) {
     await page.getByRole('menuitemradio', { name }).click();
     await page.waitForFunction((c) => [...document.querySelectorAll('.row')].filter((e) => e.textContent!.includes('deal-sniper')).every((e) => e.querySelector<SVGElement>('.globe')!.style.getPropertyValue('--light') === c), color);
     assert.equal(await page.getByRole('menuitemradio', { checked: true }).getAttribute('aria-label'), name);
@@ -1418,8 +1434,8 @@ test('a project gets the color you choose, from the menu of any conversation in 
   // The arrow keys go along the colors, and up and down by line. The first press only shows where you are.
   const at = () => page.evaluate(() => document.activeElement!.getAttribute('aria-label') ?? document.activeElement!.textContent);
   const seen: (string | null)[] = [];
-  for (const key of ['ArrowRight', 'ArrowRight', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown']) { await page.keyboard.press(key); seen.push(await at()); }
-  assert.deepEqual([...seen.slice(0, 7), seen[9]], ['Teal', 'Sky blue', 'Red', 'Delete', 'Rename', 'Rename', 'Delete', 'Rename']);
+  for (const key of ['ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown']) { await page.keyboard.press(key); seen.push(await at()); }
+  assert.deepEqual([...seen.slice(0, 8), seen[10]], ['Teal', 'Sky blue', 'Blue, used by recipe-box', 'Red', 'Delete', 'Rename', 'Rename', 'Delete', 'Rename']);
   await page.keyboard.press('Escape');
   await page.getByRole('menu').waitFor({ state: 'detached' });
 });
@@ -1726,6 +1742,47 @@ test('Claude can start before you send: off unless you turn it on, once you paus
   await turn(false);
   await write('');
   await page.reload();
+});
+
+test('deleting the conversation you’re in takes you to the one that takes its place', { skip }, async () => {
+  const ids = () => page.locator('.row').evaluateAll((all) => all.map((e) => (e as HTMLElement).dataset.id!));
+  const row = (id: string) => page.locator(`.row[data-id="${id}"]`);
+  const at = (id: string) => row(id).evaluate((e) => e.getBoundingClientRect().top);
+  const open = async (id: string) => { await row(id).locator('.row-main').click(); await page.locator(`.row.selected[data-id="${id}"]`).waitFor(); };
+  const remove = async (id: string) => {
+    await row(id).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await row(id).waitFor({ state: 'detached' });
+    return (await page.locator('.row.selected').getAttribute('data-id'))!;
+  };
+  for (let i = 0; i < 6; i++) await another();
+  const [a, b, c, d, e, f] = await ids() as [string, string, string, string, string, string];
+
+  await open(b);
+  const place = await at(b);
+  assert.equal(await remove(b), c, 'the one below');
+  assert.equal(await at(c), place, 'so the colored box stays where it is');
+  assert.equal(await remove(a), c, 'deleting another one leaves you where you are');
+
+  // In a search it's the next one you found, and once there are none it's the next in the whole list.
+  await page.evaluate(async ([c, e]) => { await window.parley.engine.rename(c!, 'Kiwi one'); await window.parley.engine.rename(e!, 'Kiwi two'); }, [c, e]);
+  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('searchbox').fill('kiwi');
+  await row(d).waitFor({ state: 'detached' });
+  assert.deepEqual(await ids(), [c, e]);
+  assert.equal(await remove(c), e);
+  await row(e).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByText('Nothing matches “kiwi”').waitFor();
+  await page.getByRole('searchbox').press('Escape');
+  await page.locator(`.row.selected[data-id="${f}"]`).waitFor();
+
+  // The last one has none below it.
+  const all = await ids(), [above, last] = all.slice(-2) as [string, string];
+  await open(last);
+  assert.equal(await remove(last), above);
 });
 
 test('nothing went wrong in the console along the way', { skip }, () => { assert.deepEqual(problems, []); });

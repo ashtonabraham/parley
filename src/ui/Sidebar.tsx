@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { Conversation } from '../shared/types.ts';
+import { BLACK, WHITE, type Conversation } from '../shared/types.ts';
 import { ContextMenu, Globe, Icon, listTime, Menu, projectName, RenameField, stillness, TRUST, type MenuOption } from './bits.tsx';
 import { playSnap, warmUp } from './snap.ts';
 import { COLORS, globeColor } from './globe.ts';
-import { attempt, engine, listed, newConversation, select, setState, shell, useStore } from './store.ts';
+import { attempt, engine, found, newConversation, select, setState, shell, useStore } from './store.ts';
 import { SunMoon } from './SunMoon.tsx';
 import { switchTheme, useDark } from './theme.ts';
 
@@ -19,7 +19,7 @@ export function NewButton({ children, className, label = 'New conversation' }: {
   );
 }
 
-const ProjectDot = ({ color }: { color: number }) => { const { light, dark } = globeColor(color); return <i className="project-dot" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} />; };
+const ProjectDot = ({ color }: { color: number }) => { const { light, dark } = globeColor(color); return <i className={`project-dot ${color === BLACK ? 'black' : color === WHITE ? 'white' : ''}`} style={{ ['--light' as string]: light, ['--dark' as string]: dark }} />; };
 
 /**
  * Colors for a conversation's project. The menu stays open so you can try a few. The check moves to each one
@@ -63,8 +63,8 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
         <span className={`dot ${c.status === 'needs-you' ? 'needs' : c.unread && !selected ? 'unread' : ''}`} />
         <span className="face">
           <Globe color={c.color} working={c.status === 'working'} selected={selected} />
-          {/* "Ask first" is the usual, so it has none. The other two are always here, so they can grow and shrink. */}
-          {(['edits', 'plan'] as const).map((t) => <i key={t} className={`badge ${c.trust === t ? 'on' : ''}`} role="img" aria-label={TRUST[t].name} title={TRUST[t].name} aria-hidden={c.trust !== t}><Icon name={t} size={12} /></i>)}
+          {/* "Ask first" is the usual, so it has none. The others are always here, so they can grow and shrink. */}
+          {(['edits', 'plan', 'anything'] as const).map((t) => <i key={t} className={`badge ${c.trust === t ? 'on' : ''}`} role="img" aria-label={TRUST[t].name} title={TRUST[t].name} aria-hidden={c.trust !== t}><Icon name={t} size={12} /></i>)}
         </span>
         <span className="row-text">
           <span className="row-top">
@@ -96,7 +96,7 @@ function Row({ c, selected }: { c: Conversation; selected: boolean }) {
 
 export const Dots = () => <span className="dots" aria-hidden="true"><i /><i /><i /></span>;
 
-const ACCENTS = { blue: 'Blue', purple: 'Purple', pink: 'Pink', orange: 'Orange', green: 'Green', teal: 'Teal', graphite: 'Graphite' };
+const ACCENTS = { blue: 'Blue', purple: 'Purple', pink: 'Pink', orange: 'Orange', green: 'Green', teal: 'Teal', graphite: 'Graphite', black: 'Black', white: 'White' };
 type Accent = keyof typeof ACCENTS;
 function savedAccent(): Accent { try { const a = localStorage.getItem('accent'); return a && Object.hasOwn(ACCENTS, a) ? a as Accent : 'blue'; } catch { return 'blue'; } }
 document.documentElement.dataset.accent = savedAccent(); // Before anything is drawn, so it never flashes blue.
@@ -225,7 +225,8 @@ function ProjectFilter({ late, onPick }: { late: boolean; onPick: (project: stri
 export function Sidebar() {
   const conversations = useStore((s) => s.conversations);
   const selected = useStore((s) => s.selected);
-  const [query, setQuery] = useState('');
+  const query = useStore((s) => s.query);
+  const setQuery = (query: string): void => setState({ query });
   const [searching, setSearching] = useState(false);
   const open = useStore((s) => s.sidebar);
   const field = useRef<HTMLInputElement>(null);
@@ -234,10 +235,9 @@ export function Sidebar() {
   const project = useStore((s) => s.project);
   const late = useRef(false);
   useEffect(() => { late.current = true; }, []);
-  const mine = useMemo(() => listed({ conversations, project }), [conversations, project]);
-  const q = query.trim().toLowerCase();
+  const shown = useMemo(() => found({ conversations, project, query }), [conversations, project, query]);
+  const q = query.trim();
   useArrivals(list, conversations, !!q);
-  const shown = q ? mine.filter((c) => `${c.title} ${projectName(c.cwd)} ${c.preview}`.toLowerCase().includes(q)) : mine;
   return (
     <nav className="sidebar" aria-label="Conversations" inert={!open}>
       <div className="sidebar-top drag">

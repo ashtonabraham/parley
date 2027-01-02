@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { readLines } from '../src/core/agent.ts';
 import { unusedColor } from '../src/core/colors.ts';
+import { BLACK, WHITE } from '../src/shared/types.ts';
 import { describeAlways, describeTool, shortName, shortPath, titleFrom } from '../src/core/describe.ts';
 import { Store } from '../src/core/store.ts';
 import { findServer, findShells, Terminals, type SpawnPty } from '../src/core/terminal.ts';
@@ -144,6 +145,8 @@ test('a new project never gets a color that is in use, nor one close to the last
   }
   assert.equal(new Set(used.slice(-12).map((c) => Math.round(c * 12))).size, 12); // All the main colors first.
   assert.equal(new Set(used.map((c) => globeColor(c).light)).size, 100);
+  assert.equal(unusedColor([BLACK, WHITE, ...used]), unusedColor(used)); // Black and white are only ever your choice.
+  assert.equal(unusedColor([WHITE]), unusedColor([]));
   const freed = used.pop()!;
   assert.equal(unusedColor(used), freed); // A deleted project's main color can be used again.
 });
