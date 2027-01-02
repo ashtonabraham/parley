@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Effort, Trust } from '../shared/types.ts';
-import { FAR, globeColor, NEAR } from './globe.ts';
+import { globeColor, PARALLELS, SPIN } from './globe.ts';
 
 const PATHS = {
   newProject: 'M9.4 6H8.6L6.9 4H3.7A1.7 1.7 0 0 0 2 5.7v9.1a1.7 1.7 0 0 0 1.7 1.7h11a1.7 1.7 0 0 0 1.7-1.7v-3M14.5 9.9a4.4 4.4 0 1 0 0-8.8 4.4 4.4 0 0 0 0 8.8ZM14.5 3.5v4M12.5 5.5h4',
@@ -216,25 +216,23 @@ export function Globe({ color, working, selected }: { color: number; working: bo
     if (old.current !== color && !selected && !stillness.matches) globe.current!.animate({ stroke: [globeColor(old.current)[shade], globeColor(color)[shade]] }, { duration: 260, easing: 'ease-out' });
     old.current = color;
   }, [color]);
-  const far = useRef<SVGPathElement>(null);
-  const near = useRef<SVGPathElement>(null);
+  const lines = useRef<SVGPathElement>(null);
   useEffect(() => {
     if (!working || stillness.matches) return;
-    const turns = ([[far, FAR], [near, NEAR]] as const).map(([path, { spin }]) => path.current!.animate(turning(spin), { duration: 1400, iterations: Infinity }));
+    const turn = lines.current!.animate(turning(SPIN), { duration: 1400, iterations: Infinity });
     // Finish the turn it's on, so it comes to rest instead of jumping back.
-    return () => { for (const t of turns) t.effect!.updateTiming({ iterations: Number(t.effect!.getComputedTiming().currentIteration) + 1 }); };
+    return () => turn.effect!.updateTiming({ iterations: Number(turn.effect!.getComputedTiming().currentIteration) + 1 });
   }, [working]);
   const was = useRef(selected);
   useEffect(() => {
     const chosen = selected && !was.current;
     was.current = selected;
-    if (!chosen || stillness.matches || near.current!.getAnimations().length) return; // One that's already turning carries on.
-    for (const [path, { spin }] of [[far, FAR], [near, NEAR]] as const) path.current!.animate(turning([...spin, ...spin.slice(1), ...spin.slice(1)]), { duration: 700, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' });
+    if (!chosen || stillness.matches || lines.current!.getAnimations().length) return; // One that's already turning carries on.
+    lines.current!.animate(turning([...SPIN, ...SPIN.slice(1), ...SPIN.slice(1)]), { duration: 700, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' });
   }, [selected]);
   return (
     <svg ref={globe} className={`globe ${working ? 'working' : ''}`} width={36} height={36} viewBox="0 0 40 40" style={{ ['--light' as string]: light, ['--dark' as string]: dark }} aria-hidden="true">
-      <g className="far"><path d={FAR.parallels} /><path ref={far} d={FAR.spin[0]} /></g>
-      <path d={NEAR.parallels} /><path ref={near} d={NEAR.spin[0]} />
+      <path d={PARALLELS} /><path ref={lines} d={SPIN[0]} />
       <circle cx={20} cy={20} r={17.6} />
     </svg>
   );

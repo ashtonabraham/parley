@@ -202,7 +202,6 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .globe { flex: none; fill: none; stroke: var(--light); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 @media (prefers-color-scheme: dark) { .globe { stroke: var(--dark); } }
 .globe circle { stroke-width: 2.2; }
-.globe .far { opacity: 0.45; stroke-width: 1; stroke-dasharray: 1.4 3.2; }
 /* The flash is a wave of see-through, drifting from the top left corner to the bottom right. One drift is one whole wave, so it repeats without a seam. */
 .globe.working { mask: linear-gradient(135deg, #000, rgb(0 0 0 / 0.3) 25%, #000 50%, rgb(0 0 0 / 0.3) 75%, #000) 0 0 / 128px 128px; animation: flash 1.4s infinite linear; }
 @keyframes flash { to { mask-position: 64px 64px; } }

@@ -14,7 +14,7 @@ import type { Conversation, EngineEvent } from '../src/shared/types.ts';
 import { allowMicrophone } from '../src/main/microphone.ts';
 import { Speech, spoken } from '../src/main/speech.ts';
 import { heardAnything, pieces, RATE } from '../src/shared/sound.ts';
-import { FAR, globeColor, NEAR } from '../src/ui/globe.ts';
+import { globeColor, SPIN } from '../src/ui/globe.ts';
 import { weave } from '../src/ui/voice.ts';
 import { tempDir } from './support/claude-env.ts';
 
@@ -152,13 +152,11 @@ test('a new project never gets a color that is in use, nor one close to the last
 });
 
 test('a globe turns without a seam', () => {
-  for (const { spin } of [NEAR, FAR]) {
-    const lines = (d: string) => d.split('M').filter(Boolean).sort();
-    assert.deepEqual(lines(spin.at(-1)!), lines(spin[0]!));
-    assert.notDeepEqual(lines(spin[6]!), lines(spin[0]!));
-    // The browser can only blend one shape into the next if they have the same points.
-    assert.equal(new Set(spin.map((d) => d.replace(/[\d.]+/g, ''))).size, 1);
-  }
+  const lines = (d: string) => d.split('M').filter(Boolean).sort();
+  assert.deepEqual(lines(SPIN.at(-1)!), lines(SPIN[0]!));
+  assert.notDeepEqual(lines(SPIN[6]!), lines(SPIN[0]!));
+  // The browser can only blend one shape into the next if they have the same points.
+  assert.equal(new Set(SPIN.map((d) => d.replace(/[\d.]+/g, ''))).size, 1);
 });
 
 /** Sound for some seconds: a voice comes and goes several times a second, and a fan doesn't. */
